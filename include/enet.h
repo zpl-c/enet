@@ -614,6 +614,7 @@ extern "C" {
      *    ENET_PACKET_FLAG_UNSEQUENCED - packet will not be sequenced with other packets (not supported for reliable packets)
      *    ENET_PACKET_FLAG_NO_ALLOCATE - packet will not allocate data, and user must supply it instead
      *    ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT - packet will be fragmented using unreliable (instead of reliable) sends if it exceeds the MTU
+     *    ENET_PACKET_FLAG_UNTHROTTLED - packet that was enqueued for sending unreliably should not be dropped due to throttling and sent if possible
      *    ENET_PACKET_FLAG_SENT - whether the packet has been sent from all queues it has been entered into
      * @sa ENetPacketFlag
      */
@@ -3097,7 +3098,8 @@ extern "C" {
                 host->headerFlags |= ENET_PROTOCOL_HEADER_FLAG_SENT_TIME;
                 peer->reliableDataInTransit += outgoingCommand->fragmentLength;
             } else {
-                if (outgoingCommand->packet != NULL && outgoingCommand->fragmentOffset == 0) {
+                if (outgoingCommand->packet != NULL && outgoingCommand->fragmentOffset == 0 &&
+                    !(outgoingCommand->packet->flags & ENET_PACKET_FLAG_UNTHROTTLED)) {
                     peer->packetThrottleCounter += ENET_PEER_PACKET_THROTTLE_COUNTER;
                     peer->packetThrottleCounter %= ENET_PEER_PACKET_THROTTLE_SCALE;
 
@@ -3121,7 +3123,8 @@ extern "C" {
 
                             outgoingCommand = (ENetOutgoingCommand *) currentCommand;
                             if (outgoingCommand->reliableSequenceNumber != reliableSequenceNumber ||
-                                outgoingCommand->unreliableSequenceNumber != unreliableSequenceNumber) {
+                                outgoingCommand->unreliableSequenceNumber != unreliableSequenceNumber ||
+                                (outgoingCommand->packet != NULL && (outgoingCommand->packet->flags & ENET_PACKET_FLAG_UNTHROTTLED))) {
                                 break;
                             }
 
