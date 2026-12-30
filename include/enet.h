@@ -146,7 +146,7 @@
     #include <sys/ioctl.h>
     #include <sys/time.h>
     #include <sys/socket.h>
-    #ifndef ENET_USE_SELECT
+    #if defined(ENET_IMPLEMENTATION) && !defined(ENET_USE_SELECT)
     #include <poll.h>
     #endif
     #include <arpa/inet.h>
