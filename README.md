@@ -53,6 +53,8 @@ specific so that the library remains flexible, portable, and easily embeddable.
 
 ## Installation
 
+On platforms without `poll.h`, define `ENET_USE_SELECT` before including the single header, or configure the CMake build with `-DENET_USE_SELECT=ON`. The default on non-Windows platforms remains `poll`.
+
 Download file [releases/latest/enet.h](https://github.com/zpl-c/enet/releases/latest/download/enet.h) and just add to your project.
 
 ## Usage (Shared library)

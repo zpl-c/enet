@@ -9,6 +9,7 @@ option(ENET_SHARED "Build enet as a shared library" OFF)
 option(ENET_TEST  "Build enet tests" ON)
 option(ENET_USE_MORE_PEERS  "Build enet with up to 65k peers support" OFF)
 option(ENET_IPV4_ONLY "Build enet with IPv4-only support (no IPv6)" OFF)
+option(ENET_USE_SELECT "Use select instead of poll on non-Windows platforms" OFF)
 
 if (ENET_USE_MORE_PEERS)
     add_definitions(-DENET_USE_MORE_PEERS)
@@ -16,6 +17,10 @@ endif()
 
 if (ENET_IPV4_ONLY)
     add_definitions(-DENET_IPV4_ONLY)
+endif()
+
+if (ENET_USE_SELECT)
+    add_definitions(-DENET_USE_SELECT)
 endif()
 
 # -----------------------------
