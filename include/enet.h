@@ -3207,6 +3207,11 @@ extern "C" {
                 host->bufferCount  = 1;
                 host->packetSize   = sizeof(ENetProtocolHeader);
 
+                /* the checksum is written right after the header, so it comes out of the same mtu budget */
+                if (host->checksum != NULL) {
+                    host->packetSize += sizeof(enet_uint32);
+                }
+
                 if (!enet_list_empty(&currentPeer->acknowledgements)) {
                     enet_protocol_send_acknowledgements(host, currentPeer);
                 }
@@ -3273,7 +3278,7 @@ extern "C" {
 
                 shouldCompress = 0;
                 if (host->compressor.context != NULL && host->compressor.compress != NULL) {
-                    size_t originalSize = host->packetSize - sizeof(ENetProtocolHeader),
+                    size_t originalSize = host->packetSize - sizeof(ENetProtocolHeader) - (host->checksum != NULL ? sizeof(enet_uint32) : 0),
                       compressedSize    = host->compressor.compress(host->compressor.context, &host->buffers[1], host->bufferCount - 1, originalSize, host->packetData[1], originalSize);
                     if (compressedSize > 0 && compressedSize < originalSize) {
                         host->headerFlags |= ENET_PROTOCOL_HEADER_FLAG_COMPRESSED;
