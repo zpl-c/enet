@@ -2106,7 +2106,7 @@ extern "C" {
     static int enet_protocol_handle_send_fragment(ENetHost *host, ENetPeer *peer, const ENetProtocol *command, enet_uint8 **currentData) {
         enet_uint32 fragmentNumber, fragmentCount, fragmentOffset, fragmentLength, startSequenceNumber, totalLength;
         ENetChannel *channel;
-        enet_uint16 startWindow, currentWindow;
+        enet_uint16 reliableWindow, currentWindow, distance;
         ENetListIterator currentCommand;
         ENetIncomingCommand *startCommand = NULL;
 
@@ -2126,14 +2126,17 @@ extern "C" {
 
         channel = &peer->channels[command->header.channelID];
         startSequenceNumber = ENET_NET_TO_HOST_16(command->sendFragment.startSequenceNumber);
-        startWindow         = startSequenceNumber / ENET_PEER_RELIABLE_WINDOW_SIZE;
-        currentWindow       = channel->incomingReliableSequenceNumber / ENET_PEER_RELIABLE_WINDOW_SIZE;
+        /* Each fragment has its own reliable sequence. The packet's start can
+         * be far behind the receive window while reassembly is still in progress. */
+        reliableWindow = command->header.reliableSequenceNumber / ENET_PEER_RELIABLE_WINDOW_SIZE;
+        currentWindow  = channel->incomingReliableSequenceNumber / ENET_PEER_RELIABLE_WINDOW_SIZE;
 
-        if (startSequenceNumber < channel->incomingReliableSequenceNumber) {
-            startWindow += ENET_PEER_RELIABLE_WINDOWS;
+        if (command->header.reliableSequenceNumber < channel->incomingReliableSequenceNumber) {
+            reliableWindow += ENET_PEER_RELIABLE_WINDOWS;
         }
 
-        if (startWindow < currentWindow || startWindow >= currentWindow + ENET_PEER_FREE_RELIABLE_WINDOWS - 1) {
+        if (command->header.reliableSequenceNumber == channel->incomingReliableSequenceNumber ||
+            reliableWindow >= currentWindow + ENET_PEER_FREE_RELIABLE_WINDOWS - 1) {
             return 0;
         }
 
@@ -2144,6 +2147,7 @@ extern "C" {
 
         if (fragmentCount > ENET_PROTOCOL_MAXIMUM_FRAGMENT_COUNT ||
             fragmentNumber >= fragmentCount ||
+            (enet_uint16) (startSequenceNumber + fragmentNumber) != command->header.reliableSequenceNumber ||
             totalLength > host->maximumPacketSize ||
             totalLength < fragmentCount ||
             fragmentOffset >= totalLength ||
@@ -2152,41 +2156,57 @@ extern "C" {
             return -1;
         }
 
-        for (currentCommand = enet_list_previous(enet_list_end(&channel->incomingReliableCommands));
-            currentCommand != enet_list_end(&channel->incomingReliableCommands);
-            currentCommand = enet_list_previous(currentCommand)
-        ) {
-            ENetIncomingCommand *incomingCommand = (ENetIncomingCommand *) currentCommand;
-
-            if (startSequenceNumber >= channel->incomingReliableSequenceNumber) {
-                if (incomingCommand->reliableSequenceNumber < channel->incomingReliableSequenceNumber) {
-                    continue;
-                }
-            } else if (incomingCommand->reliableSequenceNumber >= channel->incomingReliableSequenceNumber) {
-                break;
+        /* Only the first queued packet can have a prefix behind the receive
+         * window. Count from the next expected sequence, including across wrap. */
+        distance = (enet_uint16) (command->header.reliableSequenceNumber - channel->incomingReliableSequenceNumber - 1);
+        if (fragmentNumber > distance) {
+            if (enet_list_empty(&channel->incomingReliableCommands)) {
+                return -1;
             }
 
-            if (incomingCommand->reliableSequenceNumber <= startSequenceNumber) {
-                if (incomingCommand->reliableSequenceNumber < startSequenceNumber) {
+            startCommand = (ENetIncomingCommand *) enet_list_front(&channel->incomingReliableCommands);
+            if (startCommand->fragmentCount == 0 || startCommand->command.sendFragment.fragmentNumber != fragmentNumber - distance) {
+                return -1;
+            }
+        } else {
+            for (currentCommand = enet_list_previous(enet_list_end(&channel->incomingReliableCommands));
+                currentCommand != enet_list_end(&channel->incomingReliableCommands);
+                currentCommand = enet_list_previous(currentCommand)
+            ) {
+                ENetIncomingCommand *incomingCommand = (ENetIncomingCommand *) currentCommand;
+                enet_uint16 position = (enet_uint16) (incomingCommand->reliableSequenceNumber - channel->incomingReliableSequenceNumber - 1);
+
+                if (position <= distance - fragmentNumber) {
+                    if (position == distance - fragmentNumber) {
+                        startCommand = incomingCommand;
+                    }
                     break;
                 }
-
-                if ((incomingCommand->command.header.command & ENET_PROTOCOL_COMMAND_MASK) !=
-                    ENET_PROTOCOL_COMMAND_SEND_FRAGMENT ||
-                    totalLength != incomingCommand->packet->dataLength ||
-                    fragmentCount != incomingCommand->fragmentCount
-                ) {
-                    return -1;
-                }
-
-                startCommand = incomingCommand;
-                break;
             }
         }
 
-        if (startCommand == NULL) {
+        if (startCommand != NULL) {
+            if ((startCommand->command.header.command & ENET_PROTOCOL_COMMAND_MASK) != ENET_PROTOCOL_COMMAND_SEND_FRAGMENT ||
+                startCommand->command.header.reliableSequenceNumber != startSequenceNumber ||
+                totalLength != startCommand->packet->dataLength ||
+                fragmentCount != startCommand->fragmentCount
+            ) {
+                return -1;
+            }
+        } else {
+            enet_uint32 startDistance = distance - fragmentNumber;
+            /* Across a gap, a packet spanning half the sequence space can
+             * look like a delayed duplicate. Defer it without an ACK until
+             * its start is next. A start and count can both repeat after
+             * wrap, so neither proves that the packet was already delivered. */
+            if (startDistance != 0 && startDistance + fragmentCount >= 0x8000u) {
+                return 1;
+            }
+
             ENetProtocol hostCommand = *command;
             hostCommand.header.reliableSequenceNumber = startSequenceNumber;
+            /* The reassembly command tracks the first missing fragment in host order. */
+            hostCommand.sendFragment.fragmentNumber = 0;
             startCommand = enet_peer_queue_incoming_command(peer, &hostCommand, NULL, totalLength, ENET_PACKET_FLAG_RELIABLE, fragmentCount);
             if (startCommand == NULL) {
                 return -1;
@@ -2203,7 +2223,7 @@ extern "C" {
 
             memcpy(startCommand->packet->data + fragmentOffset, (enet_uint8 *) command + sizeof(ENetProtocolSendFragment), fragmentLength);
 
-            if (startCommand->fragmentsRemaining <= 0) {
+            if (distance == 0) {
                 enet_peer_dispatch_incoming_reliable_commands(peer, channel, NULL);
             }
         }
@@ -2770,11 +2790,16 @@ extern "C" {
                     }
                     break;
 
-                case ENET_PROTOCOL_COMMAND_SEND_FRAGMENT:
-                    if (enet_protocol_handle_send_fragment(host, peer, command, &currentData)) {
+                case ENET_PROTOCOL_COMMAND_SEND_FRAGMENT: {
+                    int result = enet_protocol_handle_send_fragment(host, peer, command, &currentData);
+                    if (result < 0) {
                         goto commandError;
                     }
+                    if (result > 0) {
+                        continue;
+                    }
                     break;
+                }
 
                 case ENET_PROTOCOL_COMMAND_BANDWIDTH_LIMIT:
                     if (enet_protocol_handle_bandwidth_limit(host, peer, command)) {
@@ -3742,7 +3767,7 @@ extern "C" {
                 commandNumber       = ENET_PROTOCOL_COMMAND_SEND_UNRELIABLE_FRAGMENT;
                 startSequenceNumber = ENET_HOST_TO_NET_16(channel->outgoingUnreliableSequenceNumber + 1);
             } else {
-                commandNumber       = ENET_PROTOCOL_COMMAND_SEND_FRAGMENT | ENET_PROTOCOL_COMMAND_FLAG_ACKNOWLEDGE;
+                commandNumber       = (int)ENET_PROTOCOL_COMMAND_SEND_FRAGMENT | (int)ENET_PROTOCOL_COMMAND_FLAG_ACKNOWLEDGE;
                 startSequenceNumber = ENET_HOST_TO_NET_16(channel->outgoingReliableSequenceNumber + 1);
             }
 
@@ -4358,12 +4383,25 @@ extern "C" {
         ) {
             ENetIncomingCommand *incomingCommand = (ENetIncomingCommand *) currentCommand;
 
-            if (incomingCommand->fragmentsRemaining > 0 || incomingCommand->reliableSequenceNumber != (enet_uint16) (channel->incomingReliableSequenceNumber + 1)) {
+            if (incomingCommand->reliableSequenceNumber != (enet_uint16) (channel->incomingReliableSequenceNumber + 1)) {
                 break;
             }
 
-            channel->incomingReliableSequenceNumber = incomingCommand->reliableSequenceNumber;
+            if (incomingCommand->fragmentsRemaining > 0) {
+                /* Advance the window over the contiguous prefix, keeping the
+                 * packet at the head of the queue until every fragment arrives. */
+                enet_uint32 next = incomingCommand->command.sendFragment.fragmentNumber;
+                while (next < incomingCommand->fragmentCount && (incomingCommand->fragments[next / 32] & (1u << (next % 32)))) {
+                    ++next;
+                }
 
+                incomingCommand->command.sendFragment.fragmentNumber = next;
+                incomingCommand->reliableSequenceNumber = (enet_uint16) (incomingCommand->command.header.reliableSequenceNumber + next);
+                channel->incomingReliableSequenceNumber = (enet_uint16) (incomingCommand->reliableSequenceNumber - 1);
+                break;
+            }
+
+            channel->incomingReliableSequenceNumber = incomingCommand->command.header.reliableSequenceNumber;
             if (incomingCommand->fragmentCount > 0) {
                 channel->incomingReliableSequenceNumber += incomingCommand->fragmentCount - 1;
             }
