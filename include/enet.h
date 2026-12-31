@@ -6124,6 +6124,7 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
 
         if (source != NULL && source->valid) {
             struct cmsghdr *message;
+            size_t controlLength = 0;
 #ifdef ENET_IPV4_ONLY
             int ipv4 = 1;
 #else
@@ -6146,6 +6147,7 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
                 message->cmsg_type = IP_PKTINFO;
                 message->cmsg_len = CMSG_LEN(sizeof(info));
                 memcpy(CMSG_DATA(message), &info, sizeof(info));
+                controlLength = CMSG_SPACE(sizeof(info));
 #elif defined(IP_SENDSRCADDR)
                 struct in_addr info;
 #ifdef ENET_IPV4_ONLY
@@ -6157,6 +6159,7 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
                 message->cmsg_type = IP_SENDSRCADDR;
                 message->cmsg_len = CMSG_LEN(sizeof(info));
                 memcpy(CMSG_DATA(message), &info, sizeof(info));
+                controlLength = CMSG_SPACE(sizeof(info));
 #else
                 msgHdr.msg_control = NULL;
                 msgHdr.msg_controllen = 0;
@@ -6170,13 +6173,14 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
                 message->cmsg_type = IPV6_PKTINFO;
                 message->cmsg_len = CMSG_LEN(sizeof(info));
                 memcpy(CMSG_DATA(message), &info, sizeof(info));
+                controlLength = CMSG_SPACE(sizeof(info));
 #else
                 msgHdr.msg_control = NULL;
                 msgHdr.msg_controllen = 0;
 #endif
             }
             if (msgHdr.msg_control != NULL) {
-                msgHdr.msg_controllen = message->cmsg_len;
+                msgHdr.msg_controllen = controlLength;
             }
         }
 
@@ -6868,6 +6872,7 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
                 char bytes[WSA_CMSG_SPACE(sizeof(IN6_PKTINFO)) + WSA_CMSG_SPACE(sizeof(IN_PKTINFO))];
             } control;
             LPWSACMSGHDR header;
+            ULONG controlLength = 0;
 #ifdef ENET_IPV4_ONLY
             int ipv4 = 1;
 #else
@@ -6892,6 +6897,7 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
                 header->cmsg_type = IP_PKTINFO;
                 header->cmsg_len = WSA_CMSG_LEN(sizeof(info));
                 memcpy(WSA_CMSG_DATA(header), &info, sizeof(info));
+                controlLength = WSA_CMSG_SPACE(sizeof(info));
             } else {
 #ifndef ENET_IPV4_ONLY
                 IN6_PKTINFO info = {0};
@@ -6901,9 +6907,10 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
                 header->cmsg_type = IPV6_PKTINFO;
                 header->cmsg_len = WSA_CMSG_LEN(sizeof(info));
                 memcpy(WSA_CMSG_DATA(header), &info, sizeof(info));
+                controlLength = WSA_CMSG_SPACE(sizeof(info));
 #endif
             }
-            message.Control.len = header->cmsg_len;
+            message.Control.len = controlLength;
             if (enet_sendmsg_function(socket, &message, 0, &sentLength, NULL, NULL) == SOCKET_ERROR) {
                 return WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
             }
