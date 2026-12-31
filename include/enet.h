@@ -6099,6 +6099,8 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
 
     static int enet_socket_send_with_info(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers,
         size_t bufferCount, const ENetSocketPacketInfo *source) {
+        /* Send the datagram to the peer while pinning its source to the local
+         * address and interface on which that peer reached the host. */
         struct msghdr msgHdr;
 #ifdef ENET_IPV4_ONLY
         struct sockaddr_in sin;
@@ -6142,6 +6144,8 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
 #ifdef ENET_IPV4_ONLY
             int ipv4 = 1;
 #else
+            /* Dual-stack sockets receive IPv4 destinations as mapped IPv6
+             * addresses, but their outgoing source option is still IPv4. */
             int ipv4 = memcmp(source->address.host.s6_addr, enet_v4_anyaddr.s6_addr, 12) == 0;
 #endif
             msgHdr.msg_control = control.bytes;
@@ -6194,6 +6198,8 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
 #endif
             }
             if (msgHdr.msg_control != NULL) {
+                /* The kernel consumes the padded ancillary-data buffer;
+                 * cmsg_len above describes only the individual payload. */
                 msgHdr.msg_controllen = controlLength;
             }
         }
