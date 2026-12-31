@@ -2670,11 +2670,13 @@ extern "C" {
         }
 
         if (host->checksum != NULL) {
-            enet_uint32 *checksum = (enet_uint32 *) &host->receivedData[headerSize - sizeof(enet_uint32)];
-            enet_uint32 desiredChecksum = *checksum;
+            enet_uint8 *checksum = &host->receivedData[headerSize - sizeof(enet_uint32)];
+            enet_uint32 desiredChecksum, connectID = peer != NULL ? peer->connectID : 0;
             ENetBuffer buffer;
 
-            *checksum = peer != NULL ? peer->connectID : 0;
+            /* The checksum can follow a two-byte header or an extra peer ID byte. */
+            memcpy(&desiredChecksum, checksum, sizeof(desiredChecksum));
+            memcpy(checksum, &connectID, sizeof(connectID));
 
             buffer.data       = host->receivedData;
             buffer.dataLength = host->receivedDataLength;
@@ -3322,10 +3324,12 @@ extern "C" {
 #endif
 
                 if (host->checksum != NULL) {
-                    enet_uint32 *checksum = (enet_uint32 *) &headerData[host->buffers[0].dataLength];
-                    *checksum = currentPeer->outgoingPeerID < ENET_PROTOCOL_MAXIMUM_PEER_ID ? currentPeer->connectID : 0;
-                    host->buffers[0].dataLength += sizeof(enet_uint32);
-                    *checksum = host->checksum(host->buffers, host->bufferCount);
+                    enet_uint8 *checksum = &headerData[host->buffers[0].dataLength];
+                    enet_uint32 value = currentPeer->outgoingPeerID < ENET_PROTOCOL_MAXIMUM_PEER_ID ? currentPeer->connectID : 0;
+                    memcpy(checksum, &value, sizeof(value));
+                    host->buffers[0].dataLength += sizeof(value);
+                    value = host->checksum(host->buffers, host->bufferCount);
+                    memcpy(checksum, &value, sizeof(value));
                 }
 
                 if (shouldCompress > 0) {
