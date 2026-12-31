@@ -1348,7 +1348,7 @@ extern "C" {
     }
 
     void * enet_malloc(size_t size) {
-        void *memory = callbacks.malloc(size);
+        void *memory = (callbacks.malloc)(size);
 
         if (memory == NULL) {
             callbacks.no_memory();
@@ -1358,7 +1358,7 @@ extern "C" {
     }
 
     void enet_free(void *memory) {
-        callbacks.free(memory);
+        (callbacks.free)(memory);
     }
 
 // =======================================================================//
