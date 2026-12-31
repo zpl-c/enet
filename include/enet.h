@@ -558,11 +558,10 @@ extern "C" {
      * Portable internet address structure.
      *
      * The host must be specified in network byte-order, and the port must be in host
-     * byte-order. The constant ENET_HOST_ANY may be used to specify the default
-     * server host. The constant ENET_HOST_BROADCAST may be used to specify the
-     * broadcast address (255.255.255.255).  This makes sense for enet_host_connect,
-     * but not for enet_host_create.  Once a server responds to a broadcast, the
-     * address is updated from ENET_HOST_BROADCAST to the server's actual IP address.
+     * byte-order. Use ENET_HOST_ANY to listen on all local addresses. For a
+     * link-local IPv6 address, set sin6_scope_id to the local interface index.
+     * enet_host_connect() expects a unicast peer. Server discovery by IPv4
+     * broadcast or IPv6 multicast is left to the application.
      */
 #ifdef ENET_IPV4_ONLY
     typedef struct _ENetAddress {
@@ -585,10 +584,6 @@ extern "C" {
 
     /**
      * Packet flag bit constants.
-     *
-     * The host must be specified in network byte-order, and the port must be in
-     * host byte-order. The constant ENET_HOST_ANY may be used to specify the
-     * default server host.
      *
      * @sa ENetPacket
      */
@@ -879,9 +874,9 @@ extern "C" {
          */
         ENET_EVENT_TYPE_CONNECT    = 1,
 
-        /** a peer has disconnected.  This event is generated on a successful
-         * completion of a disconnect initiated by enet_peer_disconnect, if
-         * a peer has timed out.  The peer field contains the peer
+        /** a peer has disconnected. This event is generated on a successful
+         * completion of a disconnect initiated by enet_peer_disconnect()
+         * or by the remote peer. The peer field contains the peer
          * which disconnected. The data field contains user supplied data
          * describing the disconnection, or 0, if none is available.
          */
@@ -895,9 +890,8 @@ extern "C" {
          */
         ENET_EVENT_TYPE_RECEIVE    = 3,
 
-        /** a peer is disconnected because the host didn't receive the acknowledgment
-         * packet within certain maximum time out. The reason could be because of bad
-         * network connection or  host crashed.
+        /** a peer timed out waiting for an acknowledgement.
+         * @sa enet_peer_timeout
          */
         ENET_EVENT_TYPE_DISCONNECT_TIMEOUT = 4,
     } ENetEventType;
@@ -4054,19 +4048,17 @@ extern "C" {
 
     /** Sets the timeout parameters for a peer.
      *
-     *  The timeout parameter control how and when a peer will timeout from a failure to acknowledge
-     *  reliable traffic. Timeout values use an exponential backoff mechanism, where if a reliable
-     *  packet is not acknowledge within some multiple of the average RTT plus a variance tolerance,
-     *  the timeout will be doubled until it reaches a set limit. If the timeout is thus at this
-     *  limit and reliable packets have been sent but not acknowledged within a certain minimum time
-     *  period, the peer will be disconnected. Alternatively, if reliable packets have been sent
-     *  but not acknowledged for a certain maximum time period, the peer will be disconnected regardless
-     *  of the current timeout limit value.
+     *  Reliable commands are retried after the estimated round-trip time plus
+     *  four times its variance. At a retry check, ENet disconnects once
+     *  timeoutMaximum has elapsed, or once both timeoutMinimum has elapsed
+     *  and 2^(sendAttempts - 1) has reached timeoutLimit. The first send
+     *  counts as attempt one. Elapsed time starts at the earliest timed-out
+     *  send and resets when an acknowledgement is processed.
      *
      *  @param peer the peer to adjust
-     *  @param timeoutLimit the timeout limit; defaults to ENET_PEER_TIMEOUT_LIMIT if 0
-     *  @param timeoutMinimum the timeout minimum; defaults to ENET_PEER_TIMEOUT_MINIMUM if 0
-     *  @param timeoutMaximum the timeout maximum; defaults to ENET_PEER_TIMEOUT_MAXIMUM if 0
+     *  @param timeoutLimit attempt threshold, 0 selects ENET_PEER_TIMEOUT_LIMIT
+     *  @param timeoutMinimum minimum time in ms for the attempt threshold, 0 selects ENET_PEER_TIMEOUT_MINIMUM
+     *  @param timeoutMaximum maximum time in ms regardless of attempts, 0 selects ENET_PEER_TIMEOUT_MAXIMUM
      */
 
     void enet_peer_timeout(ENetPeer *peer, enet_uint32 timeoutLimit, enet_uint32 timeoutMinimum, enet_uint32 timeoutMaximum) {

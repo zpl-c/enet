@@ -17,16 +17,19 @@
 
 @section Initialization Initialization
 
-You should include the file <enet/enet.h> when using ENet. Do not
-include <enet.h> without the directory prefix, as this may cause
-file name conflicts on some systems.
+Include "enet.h" and define ENET_IMPLEMENTATION in exactly one source
+file when embedding the single header. Omit the define when linking
+against the compiled library.
 
 Before using ENet, you must call enet_initialize() to initialize the
 library. Upon program exit, you should call enet_deinitialize() so
 that the library may clean up any used resources.
 
 @code
-#include <enet/enet.h>
+#define ENET_IMPLEMENTATION
+#include "enet.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 int 
 main (int argc, char ** argv) 
@@ -60,16 +63,16 @@ enet_host_destroy().  All connected peers to the host will be reset,
 and the resources used by the host will be freed.
 
 @code
-    ENetAddress address;
+    ENetAddress address = {0};
     ENetHost * server;
 
-    /* Bind the server to the default localhost.     */
+    /* Bind the server to all local addresses.*/
     /* A specific host address can be specified by   */
     /* enet_address_set_host (& address, "x.x.x.x"); */
 
     address.host = ENET_HOST_ANY;
-    /* Bind the server to port 1234. */
-    address.port = 1234;
+    /* Bind the server to port 7777. */
+    address.port = 7777;
 
     server = enet_host_create (& address /* the address to bind the server host to */, 
                                  32      /* allow up to 32 clients and/or outgoing connections */,
@@ -136,7 +139,7 @@ The best way to schedule this activity to ensure adequate service is, for
 example, to call enet_host_service() with a 0 timeout (meaning non-blocking)
 at the beginning of every frame in a game loop.
 
-Currently there are only four types of significant events in ENet:
+Handle the following events when servicing a host.
 
 An event of type ENET_EVENT_TYPE_NONE is returned if no event occurred
 within the specified time limit. enet_host_service() will return 0
@@ -154,53 +157,46 @@ received from, "channelID" is the channel on which the packet was sent, and
 field must be destroyed with enet_packet_destroy() when you are done 
 inspecting its contents.
 
-An event of type ENET_EVENT_TYPE_DISCONNECT is returned when a connected peer
-has either explicitly disconnected or timed out. Only the "peer" field of the
-event structure is valid for this event and contains the peer that 
-disconnected. Only the "data" field of the peer is still valid on a 
-disconnect event and must be explicitly reset.
+ENET_EVENT_TYPE_DISCONNECT signals a disconnection. A peer that stops
+acknowledging reliable traffic can generate ENET_EVENT_TYPE_DISCONNECT_TIMEOUT.
+Use enet_peer_timeout() to configure the attempt threshold and time limits.
 
 @code
     ENetEvent event;
-    
-    /* Wait up to 1000 milliseconds for an event. */
-    while (enet_host_service (client, & event, 1000) > 0)
+    int result;
+
+    /* Keep servicing the host even when an idle wait expires. */
+    while ((result = enet_host_service (server, & event, 1000)) >= 0)
     {
+        if (result == 0)
+            continue;
+
         switch (event.type)
         {
         case ENET_EVENT_TYPE_CONNECT:
-            printf ("A new client connected from %x:%u.\n", 
-                    event.peer -> address.host,
-                    event.peer -> address.port);
-
-            /* Store any relevant client information here. */
-            event.peer -> data = "Client information";
-
+        {
+            char ip[64];
+            if (enet_address_get_host_ip (& event.peer -> address, ip, sizeof ip) == 0)
+                printf ("Connected to %s on port %u.\n", ip, (unsigned) event.peer -> address.port);
             break;
+        }
 
         case ENET_EVENT_TYPE_RECEIVE:
-            printf ("A packet of length %u containing %s was received from %s on channel %u.\n",
-                    event.packet -> dataLength,
-                    event.packet -> data,
-                    event.peer -> data,
-                    event.channelID);
-
-            /* Clean up the packet now that we're done using it. */
+            printf ("Received %zu bytes on channel %u.\n",
+                    event.packet -> dataLength, (unsigned) event.channelID);
             enet_packet_destroy (event.packet);
-            
             break;
-           
+
         case ENET_EVENT_TYPE_DISCONNECT:
-            printf ("%s disconnected.\n", event.peer -> data);
-
-            /* Reset the peer's client information. */
-
+        case ENET_EVENT_TYPE_DISCONNECT_TIMEOUT:
             event.peer -> data = NULL;
+            break;
+
+        case ENET_EVENT_TYPE_NONE:
+            break;
         }
     }
-    ...
-    ...
-    ...
+    fprintf (stderr, "Error servicing ENet host.\n");
 @endcode
 
 @section SendingPacket Sending a packet to an ENet peer            
@@ -212,24 +208,17 @@ specified to copy into the packet.
 Certain flags may also be supplied to enet_packet_create() to control
 various packet features:
 
-ENET_PACKET_FLAG_RELIABLE specifies that the packet must use reliable
-delivery.  A reliable packet is guaranteed to be delivered, and a
-number of retry attempts will be made until an acknowledgement is
-received from the foreign host the packet is sent to. If a certain
-number of retry attempts is reached without any acknowledgement, ENet
-will assume the peer has disconnected and forcefully reset the
-connection. If this flag is not specified, the packet is assumed an
-unreliable packet, and no retry attempts will be made nor
-acknowledgements generated.
+ENET_PACKET_FLAG_RELIABLE requests reliable delivery. ENet retries
+unacknowledged commands until the peer responds or times out. See
+enet_peer_timeout() for the retry and disconnect rules.
 
 A packet may be resized (extended or truncated) with
 enet_packet_resize().
 
 A packet is sent to a foreign host with
 enet_peer_send(). enet_peer_send() accepts a channel id over which to
-send the packet to a given peer. Once the packet is handed over to
-ENet with enet_peer_send(), ENet will handle its deallocation and
-enet_packet_destroy() should not be used upon it.
+send the packet to a given peer. If enet_peer_send() succeeds, ENet takes
+ownership of the packet. On failure, the caller retains ownership.
 
 One may also use enet_host_broadcast() to send a packet to all
 connected peers on a given host over a specified channel id, as with
@@ -240,20 +229,15 @@ Alternatively, enet_host_flush() will send out queued packets without
 dispatching any events.
 
 @code
-    /* Create a reliable packet of size 7 containing "packet\0" */
-    ENetPacket * packet = enet_packet_create ("packet", 
-                                              strlen ("packet") + 1, 
-                                              ENET_PACKET_FLAG_RELIABLE);
+    ENetPacket * packet = enet_packet_create ("hello", 5, ENET_PACKET_FLAG_RELIABLE);
+    if (packet == NULL)
+        exit (EXIT_FAILURE);
 
-    /* Extend the packet so and append the string "foo", so it now */
-    /* contains "packetfoo\0"                                      */
-    packet = enet_packet_resize (packet, strlen ("packetfoo") + 1);
-    strcpy (& packet -> data [strlen ("packet")], "foo");
-    
     /* Send the packet to the peer over channel id 0. */
     /* One could also broadcast the packet by         */
     /* enet_host_broadcast (host, 0, packet);         */
-    enet_peer_send (peer, 0, packet);
+    if (enet_peer_send (peer, 0, packet) < 0)
+        enet_packet_destroy (packet);
     ...
     ...
     ...
@@ -281,11 +265,15 @@ foreign host. No event is generated.
     
     enet_peer_disconnect (peer, 0);
 
-    /* Allow up to 3 seconds for the disconnect to succeed
-     * and drop any packets received packets.
-     */
-    while (enet_host_service (client, & event, 3000) > 0)
+    /* Keep servicing for up to 3 seconds, discarding received packets. */
+    enet_uint32 start = enet_time_get ();
+    for (;;)
     {
+        enet_uint32 elapsed = enet_time_get () - start;
+        if (elapsed >= 3000 || enet_host_service (client, & event, 3000 - elapsed) <= 0 ||
+            event.type == ENET_EVENT_TYPE_DISCONNECT_TIMEOUT)
+            break;
+
         switch (event.type)
         {
         case ENET_EVENT_TYPE_RECEIVE:
@@ -312,24 +300,25 @@ foreign host. No event is generated.
 @section Connecting Connecting to an ENet host
 
 A connection to a foreign host is initiated with enet_host_connect().
-It accepts the address of a foreign host to connect to, and the number
+It accepts the unicast address of a host to connect to and the number
 of channels that should be allocated for communication. If N channels
 are allocated for use, their channel ids will be numbered 0 through
 N-1.  A peer representing the connection attempt is returned, or NULL
 if there were no available peers over which to initiate the
 connection. When the connection attempt succeeds, an event of type
-ENET_EVENT_TYPE_CONNECT will be generated. If the connection attempt
-times out or otherwise fails, an event of type
-ENET_EVENT_TYPE_DISCONNECT will be generated.
+ENET_EVENT_TYPE_CONNECT will be generated. Check for both
+ENET_EVENT_TYPE_DISCONNECT and ENET_EVENT_TYPE_DISCONNECT_TIMEOUT if
+the connection fails.
 
 @code
-    ENetAddress address;
+    ENetAddress address = {0};
     ENetEvent event;
     ENetPeer *peer;
 
-    /* Connect to some.server.net:1234. */
-    enet_address_set_host (& address, "some.server.net");
-    address.port = 1234;
+    /* Connect to a server on this machine. */
+    if (enet_address_set_host (& address, "127.0.0.1") < 0)
+        exit (EXIT_FAILURE);
+    address.port = 7777;
 
     /* Initiate the connection, allocating the two channels 0 and 1. */
     peer = enet_host_connect (client, & address, 2, 0);    
@@ -345,7 +334,7 @@ ENET_EVENT_TYPE_DISCONNECT will be generated.
     if (enet_host_service (client, & event, 5000) > 0 &&
         event.type == ENET_EVENT_TYPE_CONNECT)
     {
-        puts ("Connection to some.server.net:1234 succeeded.");
+        puts ("Connection to 127.0.0.1:7777 succeeded.");
         ...
         ...
         ...
@@ -357,7 +346,7 @@ ENET_EVENT_TYPE_DISCONNECT will be generated.
         /* had run out without any significant event.            */
         enet_peer_reset (peer);
 
-        puts ("Connection to some.server.net:1234 failed.");
+        puts ("Connection to 127.0.0.1:7777 failed.");
     }
     ...
     ...
