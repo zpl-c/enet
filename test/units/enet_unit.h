@@ -13,11 +13,11 @@ typedef struct _ENetTestEntry ENetTestEntry;
 
 typedef void (*ENetUnitTestFunc)(ENetTestEntry *entry);
 
-typedef struct _ENetTestEntry {
+struct _ENetTestEntry {
     const char *name;
     ENetUnitTestFunc func;
     int failed;
-} ENetTestEntry;
+};
 
 #define MAX_TESTS 8096
 
