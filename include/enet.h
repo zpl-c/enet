@@ -1117,6 +1117,20 @@ extern "C" {
 static int enet_socket_send_with_info(ENetSocket, const ENetAddress *, const ENetBuffer *, size_t, const ENetSocketPacketInfo *);
 static int enet_socket_receive_with_info(ENetSocket, ENetAddress *, ENetBuffer *, size_t, ENetSocketPacketInfo *);
 
+/* Darwin hides the RFC 3542 names unless a feature macro was defined before
+ * the first system header. These are the stable Darwin socket option values. */
+#if defined(__APPLE__)
+#define ENET_IPV6_PACKET_INFO 46
+#define ENET_IPV6_RECV_PACKET_INFO 61
+#elif defined(IPV6_PKTINFO)
+#define ENET_IPV6_PACKET_INFO IPV6_PKTINFO
+#ifdef IPV6_RECVPKTINFO
+#define ENET_IPV6_RECV_PACKET_INFO IPV6_RECVPKTINFO
+#else
+#define ENET_IPV6_RECV_PACKET_INFO IPV6_PKTINFO
+#endif
+#endif
+
 #ifdef _WIN32
 static LPFN_WSARECVMSG enet_recvmsg_function = NULL;
 static LPFN_WSASENDMSG enet_sendmsg_function = NULL;
@@ -1127,13 +1141,13 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
 #ifndef ENET_IPV4_ONLY
 #ifdef _WIN32
     setsockopt(socket, IPPROTO_IPV6, IPV6_PKTINFO, (const char *)&enabled, sizeof(enabled));
-#elif defined(IPV6_RECVPKTINFO)
-    setsockopt(socket, IPPROTO_IPV6, IPV6_RECVPKTINFO, (const char *)&enabled, sizeof(enabled));
-#elif defined(IPV6_PKTINFO)
-    setsockopt(socket, IPPROTO_IPV6, IPV6_PKTINFO, (const char *)&enabled, sizeof(enabled));
+#elif defined(ENET_IPV6_RECV_PACKET_INFO)
+    setsockopt(socket, IPPROTO_IPV6, ENET_IPV6_RECV_PACKET_INFO, (const char *)&enabled, sizeof(enabled));
 #endif
 #endif
-#if defined(IP_PKTINFO)
+#if defined(_WIN32) && defined(IP_PKTINFO)
+    setsockopt(socket, IPPROTO_IP, IP_PKTINFO, (const char *)&enabled, sizeof(enabled));
+#elif defined(__linux__) && defined(IP_PKTINFO)
     setsockopt(socket, IPPROTO_IP, IP_PKTINFO, (const char *)&enabled, sizeof(enabled));
 #elif defined(IP_RECVDSTADDR)
     setsockopt(socket, IPPROTO_IP, IP_RECVDSTADDR, (const char *)&enabled, sizeof(enabled));
@@ -6165,12 +6179,12 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
                 msgHdr.msg_controllen = 0;
 #endif
             } else {
-#if !defined(ENET_IPV4_ONLY) && defined(IPV6_PKTINFO)
+#if !defined(ENET_IPV4_ONLY) && defined(ENET_IPV6_PACKET_INFO)
                 ENetIPv6PacketInfo info;
                 info.address = source->address.host;
                 info.interfaceIndex = source->interfaceIndex;
                 message->cmsg_level = IPPROTO_IPV6;
-                message->cmsg_type = IPV6_PKTINFO;
+                message->cmsg_type = ENET_IPV6_PACKET_INFO;
                 message->cmsg_len = CMSG_LEN(sizeof(info));
                 memcpy(CMSG_DATA(message), &info, sizeof(info));
                 controlLength = CMSG_SPACE(sizeof(info));
@@ -6319,8 +6333,8 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
                 }
 #endif
 #ifndef ENET_IPV4_ONLY
-#ifdef IPV6_PKTINFO
-                if (message->cmsg_level == IPPROTO_IPV6 && message->cmsg_type == IPV6_PKTINFO &&
+#ifdef ENET_IPV6_PACKET_INFO
+                if (message->cmsg_level == IPPROTO_IPV6 && message->cmsg_type == ENET_IPV6_PACKET_INFO &&
                     message->cmsg_len >= CMSG_LEN(sizeof(ENetIPv6PacketInfo))) {
                     ENetIPv6PacketInfo info;
                     memcpy(&info, CMSG_DATA(message), sizeof(info));
