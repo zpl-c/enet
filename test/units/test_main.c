@@ -6,6 +6,7 @@
 #include "test_connect.c"
 #include "test_socket_wait.c"
 #include "test_checksum.c"
+#include "test_fragments.c"
 #include "test_throttle.c"
 
 int main() {
