@@ -69,6 +69,11 @@ TEST(connect_to_a_host_bound_to_the_loopback_address) {
 
 /* A wildcard server needs the destination of the initial connect request to
  * send the verification and all subsequent packets from the same address. */
+#ifdef _WIN32
+#define ENET_TEST_LAST_SOCKET_ERROR WSAGetLastError()
+#else
+#define ENET_TEST_LAST_SOCKET_ERROR errno
+#endif
 static int enet_test_reply_from_local_address(const char *target) {
     ENetAddress binding = {0}, address = {0};
     ENetHost *server = NULL, *client = NULL;
@@ -87,13 +92,22 @@ static int enet_test_reply_from_local_address(const char *target) {
 
     start = enet_time_get();
     while (enet_time_get() - start < 2000 && (!connected || serverPeer == NULL)) {
-        while (enet_host_service(server, &event, 0) > 0) {
+        int serviceResult;
+        while ((serviceResult = enet_host_service(server, &event, 0)) > 0) {
             if (event.type == ENET_EVENT_TYPE_CONNECT) serverPeer = event.peer;
             if (event.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(event.packet);
         }
-        while (enet_host_service(client, &event, 0) > 0) {
+        if (serviceResult < 0) {
+            fprintf(stderr, "server service error for %s: %d\n", target, ENET_TEST_LAST_SOCKET_ERROR);
+            goto done;
+        }
+        while ((serviceResult = enet_host_service(client, &event, 0)) > 0) {
             if (event.type == ENET_EVENT_TYPE_CONNECT) connected = 1;
             if (event.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(event.packet);
+        }
+        if (serviceResult < 0) {
+            fprintf(stderr, "client service error for %s: %d\n", target, ENET_TEST_LAST_SOCKET_ERROR);
+            goto done;
         }
         ASSERT_SLEEP(1);
     }
@@ -101,7 +115,11 @@ static int enet_test_reply_from_local_address(const char *target) {
     if (serverPeer != NULL && connected) {
         ENetSocketPacketInfo *route = &server->peerPacketInfos[serverPeer->incomingPeerID];
         ENetPacket *packet;
-        if (!route->valid || !enet_host_equal(route->address.host, address.host)) goto done;
+        if (!route->valid || !enet_host_equal(route->address.host, address.host)) {
+            fprintf(stderr, "missing or wrong local route for %s: valid=%d interface=%u\n",
+                target, route->valid, (unsigned)route->interfaceIndex);
+            goto done;
+        }
         packet = enet_packet_create("reply", 5, ENET_PACKET_FLAG_RELIABLE);
         if (packet == NULL) goto done;
         if (enet_peer_send(serverPeer, 0, packet) < 0) {
@@ -122,6 +140,11 @@ static int enet_test_reply_from_local_address(const char *target) {
             }
             ASSERT_SLEEP(1);
         }
+    }
+    if (!connected || serverPeer == NULL || !received) {
+        fprintf(stderr, "reply to %s: clientConnected=%d serverConnected=%d received=%d, datagrams=%u/%u\n",
+            target, connected, serverPeer != NULL, received,
+            (unsigned)client->totalReceivedPackets, (unsigned)server->totalReceivedPackets);
     }
     result = connected && serverPeer != NULL && received;
 
