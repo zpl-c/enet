@@ -700,8 +700,7 @@ extern "C" {
         ENET_PEER_FREE_UNSEQUENCED_WINDOWS     = 32,
         ENET_PEER_RELIABLE_WINDOWS             = 16,
         ENET_PEER_RELIABLE_WINDOW_SIZE         = 0x1000,
-        ENET_PEER_FREE_RELIABLE_WINDOWS        = 8,
-        ENET_PEER_FRAGMENT_HISTORY             = 4
+        ENET_PEER_FREE_RELIABLE_WINDOWS        = 8
     };
 
     typedef struct _ENetChannel {
@@ -713,9 +712,6 @@ extern "C" {
         enet_uint16 incomingUnreliableSequenceNumber;
         ENetList    incomingReliableCommands;
         ENetList    incomingUnreliableCommands;
-        enet_uint16 recentFragmentStarts[ENET_PEER_FRAGMENT_HISTORY];
-        enet_uint32 recentFragmentCounts[ENET_PEER_FRAGMENT_HISTORY];
-        enet_uint8  nextFragmentHistory;
     } ENetChannel;
 
     typedef enum _ENetPeerFlag
@@ -1964,8 +1960,6 @@ extern "C" {
 
             channel->usedReliableWindows = 0;
             memset(channel->reliableWindows, 0, sizeof(channel->reliableWindows));
-            memset(channel->recentFragmentCounts, 0, sizeof(channel->recentFragmentCounts));
-            channel->nextFragmentHistory = 0;
         }
 
         mtu = ENET_NET_TO_HOST_32(command->connect.mtu);
@@ -2206,25 +2200,13 @@ extern "C" {
                 return -1;
             }
         } else {
-            enet_uint16 startDistance = (enet_uint16) (startSequenceNumber - channel->incomingReliableSequenceNumber - 1);
-            if (startDistance != 0) {
-                enet_uint32 i;
-                for (i = 0; i < ENET_PEER_FRAGMENT_HISTORY; ++i) {
-                    if (channel->recentFragmentStarts[i] == startSequenceNumber &&
-                        channel->recentFragmentCounts[i] == fragmentCount) {
-                        /* Re-acknowledge a delayed fragment without allocating
-                         * another copy of a packet already delivered. */
-                        return 0;
-                    }
-                }
-
-                if ((enet_uint16) (startSequenceNumber + fragmentCount - 1 -
-                    channel->incomingReliableSequenceNumber) >= 0x8000) {
-                    /* Its end appears behind the receive cursor. A new
-                     * packet might have wrapped, so wait for a retry when
-                     * the cursor reaches its start instead of ACKing it. */
-                    return 1;
-                }
+            enet_uint32 startDistance = distance - fragmentNumber;
+            /* Across a gap, a packet spanning half the sequence space can
+             * look like a delayed duplicate. Defer it without an ACK until
+             * its start is next. A start and count can both repeat after
+             * wrap, so neither proves that the packet was already delivered. */
+            if (startDistance != 0 && startDistance + fragmentCount >= 0x8000u) {
+                return 1;
             }
 
             ENetProtocol hostCommand = *command;
@@ -3791,7 +3773,7 @@ extern "C" {
                 commandNumber       = ENET_PROTOCOL_COMMAND_SEND_UNRELIABLE_FRAGMENT;
                 startSequenceNumber = ENET_HOST_TO_NET_16(channel->outgoingUnreliableSequenceNumber + 1);
             } else {
-                commandNumber       = ENET_PROTOCOL_COMMAND_SEND_FRAGMENT | ENET_PROTOCOL_COMMAND_FLAG_ACKNOWLEDGE;
+                commandNumber       = (int)ENET_PROTOCOL_COMMAND_SEND_FRAGMENT | (int)ENET_PROTOCOL_COMMAND_FLAG_ACKNOWLEDGE;
                 startSequenceNumber = ENET_HOST_TO_NET_16(channel->outgoingReliableSequenceNumber + 1);
             }
 
@@ -4429,9 +4411,6 @@ extern "C" {
 
             channel->incomingReliableSequenceNumber = incomingCommand->command.header.reliableSequenceNumber;
             if (incomingCommand->fragmentCount > 0) {
-                enet_uint32 index = channel->nextFragmentHistory++ % ENET_PEER_FRAGMENT_HISTORY;
-                channel->recentFragmentStarts[index] = incomingCommand->command.header.reliableSequenceNumber;
-                channel->recentFragmentCounts[index] = incomingCommand->fragmentCount;
                 channel->incomingReliableSequenceNumber += incomingCommand->fragmentCount - 1;
             }
         }
@@ -4862,8 +4841,6 @@ extern "C" {
 
             channel->usedReliableWindows = 0;
             memset(channel->reliableWindows, 0, sizeof(channel->reliableWindows));
-            memset(channel->recentFragmentCounts, 0, sizeof(channel->recentFragmentCounts));
-            channel->nextFragmentHistory = 0;
         }
 
         command.header.command                     = (int)ENET_PROTOCOL_COMMAND_CONNECT | (int)ENET_PROTOCOL_COMMAND_FLAG_ACKNOWLEDGE;

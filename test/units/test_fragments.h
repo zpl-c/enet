@@ -16,27 +16,35 @@ static int ENET_CALLBACK enet_test_drop_first_fragment(ENetHost *host, void *eve
     return 1;
 }
 
-static int enet_test_send_large_packet(ENetHost *client, ENetHost *server) {
+static ENetPeer *enet_test_connect_fragment_peers(ENetHost *client, ENetHost *server) {
     ENetAddress address = server->address;
     ENetEvent event;
     ENetPeer *peer;
-    ENetPacket *packet;
     enet_uint32 start;
-    size_t i;
-    int received = 0;
 
     client->mtu = server->mtu = ENET_PROTOCOL_MINIMUM_MTU;
     client->checksum = server->checksum = enet_crc32;
     peer = enet_host_connect(client, &address, 1, 0);
-    if (peer == NULL) return 0;
+    if (peer == NULL) return NULL;
 
     start = enet_time_get();
     while (!client->connectedPeers || !server->connectedPeers) {
         if (enet_time_get() - start > 5000 ||
             enet_host_service(client, &event, 0) < 0 || enet_host_service(server, &event, 0) < 0) {
-            return 0;
+            return NULL;
         }
     }
+    return peer;
+}
+
+static int enet_test_send_large_packet(ENetHost *client, ENetHost *server) {
+    ENetPeer *peer = enet_test_connect_fragment_peers(client, server);
+    ENetEvent event;
+    ENetPacket *packet;
+    enet_uint32 start;
+    size_t i;
+    int received = 0;
+    if (peer == NULL) return 0;
 
     /* Cross sequence zero and more than seven reliable windows in one packet (#74). */
     peer->channels[0].outgoingReliableSequenceNumber = 0xFFF0;
@@ -88,8 +96,8 @@ static int enet_test_send_large_packet(ENetHost *client, ENetHost *server) {
             if (server->intercept != NULL || enet_test_first_fragment_length == 0 ||
                 server->peers[0].totalWaitingData != 0) return 0;
 
-            /* A delayed duplicate must be re-acknowledged without starting
-             * another 32 MiB reassembly after the packet was delivered. */
+            /* A delayed duplicate must not start another 32 MiB reassembly
+             * after the packet was delivered. */
             duplicate.data = enet_test_first_fragment;
             duplicate.dataLength = enet_test_first_fragment_length;
             if (enet_socket_send(client->socket, &server->address, &duplicate, 1) <= 0) return 0;
@@ -110,16 +118,82 @@ static int enet_test_send_large_packet(ENetHost *client, ENetHost *server) {
     return 0;
 }
 
-TEST(a_large_reliable_packet_survives_loss_and_sequence_wrap) {
+static int ENET_CALLBACK enet_test_drop_gap(ENetHost *host, void *event) {
+    (void)event;
+    host->intercept = NULL;
+    return 1;
+}
+
+static int enet_test_queue_bytes(ENetPeer *peer, const void *data, size_t size) {
+    ENetPacket *packet = enet_packet_create(data, size, ENET_PACKET_FLAG_RELIABLE);
+    if (packet == NULL) return 0;
+    if (enet_peer_send(peer, 0, packet) == 0) return 1;
+    enet_packet_destroy(packet);
+    return 0;
+}
+
+static int enet_test_reuse_fragment_start(ENetHost *client, ENetHost *server) {
+    ENetPeer *peer = enet_test_connect_fragment_peers(client, server);
+    enet_uint8 data[ENET_PROTOCOL_MINIMUM_MTU];
+    int round, received = 0;
+    if (peer == NULL) return 0;
+
+    for (round = 0; round < 2; ++round) {
+        enet_uint32 start = enet_time_get();
+        if (round == 1) {
+            /* Skip ahead as if ordinary reliable messages filled the sequence
+             * space. Lose sequence 0 so the new fragments at 1 and 2 arrive
+             * out of order, with the same start and count as the first send. */
+            peer->channels[0].outgoingReliableSequenceNumber = 0xFFFF;
+            server->peers[0].channels[0].incomingReliableSequenceNumber = 0xFFFF;
+            server->intercept = enet_test_drop_gap;
+            peer->roundTripTime = 100;
+            if (!enet_test_queue_bytes(peer, "gap", 3)) return 0;
+            enet_host_flush(client);
+        }
+        memset(data, round, sizeof(data));
+        if (!enet_test_queue_bytes(peer, data, sizeof(data))) return 0;
+        enet_host_flush(client);
+
+        while (received < 1 + 2 * round || peer->reliableDataInTransit != 0) {
+            ENetEvent event;
+            if (enet_time_get() - start > 3000 ||
+                enet_host_service(client, &event, 0) < 0 || enet_host_service(server, &event, 0) < 0) return 0;
+            if (event.type == ENET_EVENT_TYPE_RECEIVE) {
+                ENetPacket *packet = event.packet;
+                int valid = received == 1
+                    ? packet->dataLength == 3 && memcmp(packet->data, "gap", 3) == 0
+                    : packet->dataLength == sizeof(data) && memcmp(packet->data, data, sizeof(data)) == 0;
+                enet_packet_destroy(packet);
+                if (!valid) return 0;
+                ++received;
+            }
+            ASSERT_SLEEP(1);
+        }
+    }
+    return received == 3 && server->intercept == NULL;
+}
+
+static int enet_test_fragment_delivery(int (*test)(ENetHost *, ENetHost *)) {
     ENetAddress address = {0};
     ENetHost *server, *client;
     int delivered;
 
-    ASSERT_THAT(enet_address_set_host(&address, "127.0.0.1"), 0);
+    if (enet_address_set_host(&address, "127.0.0.1") < 0) return 0;
     server = enet_host_create(&address, 1, 1, 0, 0);
     client = enet_host_create(NULL, 1, 1, 0, 0);
-    delivered = server && client && enet_test_send_large_packet(client, server);
+    delivered = server && client && test(client, server);
     if (client) enet_host_destroy(client);
     if (server) enet_host_destroy(server);
-    ASSERT_THAT(delivered, 1, "the packet and the next reliable send should arrive once, with no stale reassembly after a duplicate");
+    return delivered;
+}
+
+TEST(a_large_reliable_packet_survives_loss_and_sequence_wrap) {
+    ASSERT_THAT(enet_test_fragment_delivery(enet_test_send_large_packet), 1,
+                "the packet and the next reliable send should arrive once, with no stale reassembly after a duplicate");
+}
+
+TEST(out_of_order_fragments_can_reuse_a_start_after_sequence_wrap) {
+    ASSERT_THAT(enet_test_fragment_delivery(enet_test_reuse_fragment_start), 1,
+                "a new packet must not be acknowledged and discarded as an old duplicate");
 }
