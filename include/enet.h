@@ -2989,7 +2989,9 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
             }
         }
 
-        return -1;
+        /* A full batch is normal under load. Let host_service send ACKs and
+         * dispatch queued events before it reads the next batch. */
+        return 0;
     } /* enet_protocol_receive_incoming_commands */
 
     static void enet_protocol_send_acknowledgements(ENetHost *host, ENetPeer *peer) {

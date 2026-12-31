@@ -25,12 +25,27 @@ typedef struct {
 static Client clients[MAX_CLIENTS];
 static unsigned connected, replies, disconnected, closed;
 
+static int service_host(ENetHost *host, ENetEvent *event, const char *role) {
+    enet_uint32 before = host->totalReceivedPackets;
+    int result = enet_host_service(host, event, 0);
+    if (result < 0) {
+#ifdef _WIN32
+        int error = WSAGetLastError();
+#else
+        int error = errno;
+#endif
+        fprintf(stderr, "%s service failed after receiving %u datagrams in one call (last socket error %d)\n",
+                role, (unsigned)(host->totalReceivedPackets - before), error);
+    }
+    return result;
+}
+
 /* Return the client's connection data over its own route, including for
  * peer IDs that need the extra header byte. */
 static int service_server(ENetHost *server) {
     ENetEvent event;
     int result;
-    while ((result = enet_host_service(server, &event, 0)) > 0) {
+    while ((result = service_host(server, &event, "server")) > 0) {
         if (event.type == ENET_EVENT_TYPE_CONNECT) {
             ENetPacket *packet = enet_packet_create(&event.data, sizeof(event.data), ENET_PACKET_FLAG_RELIABLE);
             if (packet == NULL) return -1;
@@ -42,6 +57,7 @@ static int service_server(ENetHost *server) {
         } else if (event.type == ENET_EVENT_TYPE_DISCONNECT) {
             ++disconnected;
         } else {
+            fprintf(stderr, "Unexpected server event %d\n", (int)event.type);
             if (event.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(event.packet);
             return -1;
         }
@@ -53,16 +69,20 @@ static int service_client(enet_uint32 id) {
     Client *client = &clients[id];
     ENetEvent event;
     int result;
-    while ((result = enet_host_service(client->host, &event, 0)) > 0) {
+    while ((result = service_host(client->host, &event, "client")) > 0) {
         if (event.type == ENET_EVENT_TYPE_RECEIVE) {
             int match = event.packet->dataLength == sizeof(id) && memcmp(event.packet->data, &id, sizeof(id)) == 0;
             enet_packet_destroy(event.packet);
-            if (!match || client->replied) return -1;
+            if (!match || client->replied) {
+                fprintf(stderr, "Client %u received a %s reply\n", (unsigned)id, match ? "duplicate" : "mismatched");
+                return -1;
+            }
             client->replied = 1;
             ++replies;
         } else if (event.type == ENET_EVENT_TYPE_DISCONNECT && client->replied) {
             ++closed;
         } else if (event.type != ENET_EVENT_TYPE_CONNECT) {
+            fprintf(stderr, "Unexpected event %d on client %u\n", (int)event.type, (unsigned)id);
             return -1;
         }
     }
