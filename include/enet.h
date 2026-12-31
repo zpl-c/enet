@@ -620,14 +620,14 @@ extern "C" {
      *    ENET_PACKET_FLAG_SENT - whether the packet has been sent from all queues it has been entered into
      * @sa ENetPacketFlag
      */
-    typedef struct _ENetPacket {
+    struct _ENetPacket {
         size_t                 referenceCount; /**< internal use only */
         enet_uint32            flags;          /**< bitwise-or of ENetPacketFlag constants */
         enet_uint8 *           data;           /**< allocated data for packet */
         size_t                 dataLength;     /**< length of data */
         ENetPacketFreeCallback freeCallback;   /**< function to be called when the packet is no longer in use */
         void *                 userData;       /**< application private data, may be freely modified */
-    } ENetPacket;
+    };
 
     typedef struct _ENetAcknowledgement {
         ENetListNode acknowledgementList;
