@@ -112,168 +112,189 @@ int main() {
 
 ## Usage (Single Header, Preferred)
 
-In this case, library will be embedded to the project itself.
+Define `ENET_IMPLEMENTATION` in exactly one source file per program before
+including `enet.h`. Save the examples below as `server.c` and `client.c`.
+From the repository root on Linux or macOS, build and start the server with
 
-Make sure you add a define for `ENET_IMPLEMENTATION` exactly in one source file before including the `enet.h`.
+```sh
+cc -Iinclude server.c -o server
+cc -Iinclude client.c -o client
+./server
+```
 
-Here is a simple server and client demo, it will wait 1 second for events, and then exit if none were found:
+In another terminal, run `./client`. It connects to `127.0.0.1` on UDP port
+7777, sends a five-byte message and disconnects. The server stays up for
+more clients. Stop it with Ctrl+C.
 
-Server:
+For a remote server, run `./client <server-address>` with its reachable IP
+address or hostname. Loopback always points to the client's own machine.
+Allow inbound **UDP** on port 7777 in the server firewall and any cloud
+firewall. If the server is behind NAT, forward that UDP port to the server.
+
+### Server
+
+`ENET_HOST_ANY` listens on all local addresses. To restrict the listener,
+use `enet_address_set_host` with a specific local address and check its result.
+Both peers must call `enet_host_service` regularly to send and receive packets.
+A return value of zero means the wait expired with no event.
 
 ```c
 #define ENET_IMPLEMENTATION
-#include <enet.h>
+#include "enet.h"
 #include <stdio.h>
 
-int main() {
-    if (enet_initialize () != 0) {
-        printf("An error occurred while initializing ENet.\n");
-        return 1;
-    }
-
+int main(void) {
     ENetAddress address = {0};
+    ENetEvent event;
+    if (enet_initialize() != 0) return 1;
 
-    address.host = ENET_HOST_ANY; /* Bind the server to the default localhost.     */
-    address.port = 7777; /* Bind the server to port 7777. */
-
-    #define MAX_CLIENTS 32
-
-    /* create a server */
-    ENetHost * server = enet_host_create(&address, MAX_CLIENTS, 2, 0, 0);
-
+    address.host = ENET_HOST_ANY;
+    address.port = 7777;
+    ENetHost *server = enet_host_create(&address, 32, 1, 0, 0);
     if (server == NULL) {
-        printf("An error occurred while trying to create an ENet server host.\n");
+        fprintf(stderr, "Could not listen on UDP port %u.\n", (unsigned)address.port);
+        enet_deinitialize();
         return 1;
     }
 
-    printf("Started a server...\n");
+    printf("Listening on UDP port %u.\n", (unsigned)address.port);
+    for (;;) {
+        int result = enet_host_service(server, &event, 1000);
+        if (result < 0) break;
+        if (result == 0) continue;
 
-    ENetEvent event;
-
-    /* Wait up to 1000 milliseconds for an event. (WARNING: blocking) */
-    while (enet_host_service(server, &event, 1000) > 0) {
         switch (event.type) {
-            case ENET_EVENT_TYPE_CONNECT:
-                printf("A new client connected from %x:%u.\n",  event.peer->address.host, event.peer->address.port);
-                /* Store any relevant client information here. */
-                event.peer->data = "Client information";
+            case ENET_EVENT_TYPE_CONNECT: {
+                char ip[64];
+                if (enet_address_get_host_ip(&event.peer->address, ip, sizeof ip) == 0)
+                    printf("Connected to %s on port %u.\n", ip, (unsigned)event.peer->address.port);
                 break;
-
+            }
             case ENET_EVENT_TYPE_RECEIVE:
-                printf("A packet of length %lu containing %s was received from %s on channel %u.\n",
-                        event.packet->dataLength,
-                        event.packet->data,
-                        event.peer->data,
-                        event.channelID);
-                /* Clean up the packet now that we're done using it. */
-                enet_packet_destroy (event.packet);
+                printf("Received %zu bytes on channel %u.\n",
+                       event.packet->dataLength, (unsigned)event.channelID);
+                enet_packet_destroy(event.packet);
                 break;
-
             case ENET_EVENT_TYPE_DISCONNECT:
-                printf("%s disconnected.\n", event.peer->data);
-                /* Reset the peer's client information. */
-                event.peer->data = NULL;
+                puts("Client disconnected.");
                 break;
-
             case ENET_EVENT_TYPE_DISCONNECT_TIMEOUT:
-                printf("%s disconnected due to timeout.\n", event.peer->data);
-                /* Reset the peer's client information. */
-                event.peer->data = NULL;
+                puts("Client timed out.");
                 break;
-
             case ENET_EVENT_TYPE_NONE:
                 break;
         }
     }
 
+    fprintf(stderr, "Server service failed.\n");
     enet_host_destroy(server);
     enet_deinitialize();
-    return 0;
+    return 1;
 }
-
 ```
 
-Client:
+### Client
+
+A successful `enet_peer_send` transfers ownership of the packet to ENet.
+Use `enet_peer_disconnect_later` to let the reliable send finish before
+disconnecting. Keep servicing the host until the disconnect event arrives
+or the application's deadline expires.
 
 ```c
-#include <stdio.h>
 #define ENET_IMPLEMENTATION
 #include "enet.h"
+#include <stdio.h>
 
-int main() {
-  if (enet_initialize() != 0) {
-    fprintf(stderr, "An error occurred while initializing ENet.\n");
-    return EXIT_FAILURE;
-  }
+static int send_hello(ENetHost *client, const char *host) {
+    ENetAddress address = {0};
+    ENetEvent event;
+    if (enet_address_set_host(&address, host) < 0) {
+        fprintf(stderr, "Could not resolve %s.\n", host);
+        return 1;
+    }
+    address.port = 7777;
+    printf("Connecting to %s on UDP port %u.\n", host, (unsigned)address.port);
+    ENetPeer *peer = enet_host_connect(client, &address, 1, 0);
+    if (peer == NULL || enet_host_service(client, &event, 5000) <= 0 ||
+        event.type != ENET_EVENT_TYPE_CONNECT) {
+        fprintf(stderr, "Connection failed.\n");
+        return 1;
+    }
 
-  ENetHost* client = { 0 };
-  client = enet_host_create(NULL /* create a client host */,
-    1 /* only allow 1 outgoing connection */,
-    2 /* allow up 2 channels to be used, 0 and 1 */,
-    0 /* assume any amount of incoming bandwidth */,
-    0 /* assume any amount of outgoing bandwidth */);
-  if (client == NULL) {
-    fprintf(stderr,
-      "An error occurred while trying to create an ENet client host.\n");
-    exit(EXIT_FAILURE);
-  }
+    ENetPacket *packet = enet_packet_create("hello", 5, ENET_PACKET_FLAG_RELIABLE);
+    if (packet == NULL) return 1;
+    if (enet_peer_send(peer, 0, packet) < 0) {
+        enet_packet_destroy(packet);
+        return 1;
+    }
 
-  ENetAddress address = { 0 };
-  ENetEvent event = { 0 };
-  ENetPeer* peer = { 0 };
-  /* Connect to some.server.net:1234. */
-  enet_address_set_host(&address, "127.0.0.1");
-  address.port = 7777;
-  /* Initiate the connection, allocating the two channels 0 and 1. */
-  peer = enet_host_connect(client, &address, 2, 0);
-  if (peer == NULL) {
-    fprintf(stderr,
-      "No available peers for initiating an ENet connection.\n");
-    exit(EXIT_FAILURE);
-  }
-  /* Wait up to 5 seconds for the connection attempt to succeed. */
-  if (enet_host_service(client, &event, 5000) > 0 &&
-    event.type == ENET_EVENT_TYPE_CONNECT) {
-    puts("Connection to some.server.net:1234 succeeded.");
-  } else {
-    /* Either the 5 seconds are up or a disconnect event was */
-    /* received. Reset the peer in the event the 5 seconds   */
-    /* had run out without any significant event.            */
-    enet_peer_reset(peer);
-    puts("Connection to some.server.net:1234 failed.");
-  }
+    enet_peer_disconnect_later(peer, 0);
+    enet_uint32 start = enet_time_get();
+    for (;;) {
+        enet_uint32 elapsed = enet_time_get() - start;
+        if (elapsed >= 3000 || enet_host_service(client, &event, 3000 - elapsed) <= 0)
+            break;
+        if (event.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(event.packet);
+        if (event.type == ENET_EVENT_TYPE_DISCONNECT_TIMEOUT) break;
+        if (event.type == ENET_EVENT_TYPE_DISCONNECT) {
+            puts("Disconnected.");
+            return 0;
+        }
+    }
+    fprintf(stderr, "Disconnect failed.\n");
+    return 1;
+}
 
-  // Receive some events
-  enet_host_service(client, &event, 5000);
-
-  // Disconnect
-  enet_peer_disconnect(peer, 0);
-
-  uint8_t disconnected = false;
-  /* Allow up to 3 seconds for the disconnect to succeed
-   * and drop any packets received packets.
-   */
-  while (enet_host_service(client, &event, 3000) > 0) {
-      switch (event.type) {
-      case ENET_EVENT_TYPE_RECEIVE:
-          enet_packet_destroy(event.packet);
-          break;
-      case ENET_EVENT_TYPE_DISCONNECT:
-          puts("Disconnection succeeded.");
-          disconnected = true;
-          break;
-      }
-  }
-
-  // Drop connection, since disconnection didn't successed
-  if (!disconnected) {
-      enet_peer_reset(peer);
-  }
-
-  enet_host_destroy(client);
-  enet_deinitialize();
+int main(int argc, char **argv) {
+    if (enet_initialize() != 0) return 1;
+    ENetHost *client = enet_host_create(NULL, 1, 1, 0, 0);
+    int status = 1;
+    if (client != NULL) {
+        status = send_hello(client, argc > 1 ? argv[1] : "127.0.0.1");
+        enet_host_destroy(client);
+    }
+    enet_deinitialize();
+    return status;
 }
 ```
+
+## Peer timeouts
+
+The wait passed to `enet_host_service` limits a single call.
+`enet_peer_timeout(peer, limit, minimum, maximum)` controls when ENet gives
+up on unacknowledged reliable traffic. Passing zero for any setting selects
+its default.
+
+ENet estimates the retry interval from the round-trip time plus four times
+its variance. At a retry check, either condition can disconnect the peer.
+
+* The maximum time has elapsed (default 30,000 ms).
+* The minimum time has elapsed (default 5,000 ms) **and**
+  `2^(send attempts - 1)` has reached the limit (default 32).
+
+The first send counts as attempt one, so the default limit is reached on
+the sixth unanswered send. Even if all six attempts fit into one second,
+the minimum still gives the peer five seconds to respond. ENet measures
+elapsed time from the earliest timed-out send and clears that timer when
+it processes an acknowledgement.
+
+## IPv6 scopes and discovery
+
+Use a unicast address with `enet_host_connect`. ENet checks the reply's
+source address and port against the peer you chose. It doesn't search
+interfaces for servers or connect to the first reply to an IPv4 broadcast
+or IPv6 multicast such as `ff02::1`. Implement discovery separately, then
+connect to the server's unicast address. `enet_host_broadcast` sends a
+packet to peers that are already connected.
+
+For a link-local IPv6 address, specify the local interface. On systems
+whose resolver supports zone identifiers, `enet_address_set_host` accepts
+names such as `fe80::1%eth0` or `fe80::1%26` and stores the index in
+`address.sin6_scope_id`. Check the return value. For a portable alternative
+in dual-stack builds, parse the bare IPv6 address with
+`enet_address_set_host` and set `address.sin6_scope_id` to the local
+interface index yourself. The numeric-only `enet_address_set_host_ip`
+doesn't handle zone suffixes on all platforms.
 
 ## Tutorials
 
