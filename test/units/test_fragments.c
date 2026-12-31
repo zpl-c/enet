@@ -2,11 +2,16 @@
 #include "enet_unit.h"
 
 /* Leave a gap at the start so the receiver has to wait for a retransmission. */
+static enet_uint8 enet_test_first_fragment[ENET_PROTOCOL_MAXIMUM_MTU];
+static size_t enet_test_first_fragment_length;
+
 static int ENET_CALLBACK enet_test_drop_first_fragment(ENetHost *host, void *event) {
     (void)event;
     if (host->receivedDataLength != host->mtu) {
         return 0;
     }
+    enet_test_first_fragment_length = host->receivedDataLength;
+    memcpy(enet_test_first_fragment, host->receivedData, host->receivedDataLength);
     host->intercept = NULL;
     return 1;
 }
@@ -36,6 +41,7 @@ static int enet_test_send_large_packet(ENetHost *client, ENetHost *server) {
     /* Cross sequence zero and more than seven reliable windows in one packet (#74). */
     peer->channels[0].outgoingReliableSequenceNumber = 0xFFF0;
     server->peers[0].channels[0].incomingReliableSequenceNumber = 0xFFF0;
+    enet_test_first_fragment_length = 0;
     server->intercept = enet_test_drop_first_fragment;
     packet = enet_packet_create(NULL, ENET_HOST_DEFAULT_MAXIMUM_PACKET_SIZE, ENET_PACKET_FLAG_RELIABLE);
     if (packet == NULL) return 0;
@@ -77,7 +83,28 @@ static int enet_test_send_large_packet(ENetHost *client, ENetHost *server) {
             ++received;
         }
         if (received == 2 && peer->reliableDataInTransit == 0) {
-            return server->intercept == NULL && server->peers[0].totalWaitingData == 0;
+            ENetBuffer duplicate;
+            enet_uint32 previousPackets = server->totalReceivedPackets;
+            if (server->intercept != NULL || enet_test_first_fragment_length == 0 ||
+                server->peers[0].totalWaitingData != 0) return 0;
+
+            /* A delayed duplicate must be re-acknowledged without starting
+             * another 32 MiB reassembly after the packet was delivered. */
+            duplicate.data = enet_test_first_fragment;
+            duplicate.dataLength = enet_test_first_fragment_length;
+            if (enet_socket_send(client->socket, &server->address, &duplicate, 1) <= 0) return 0;
+            start = enet_time_get();
+            while (server->totalReceivedPackets == previousPackets && enet_time_get() - start < 1000) {
+                if (enet_host_service(server, &event, 0) < 0) return 0;
+                if (event.type == ENET_EVENT_TYPE_RECEIVE) {
+                    enet_packet_destroy(event.packet);
+                    return 0;
+                }
+                ASSERT_SLEEP(1);
+            }
+            return server->totalReceivedPackets > previousPackets &&
+                server->peers[0].totalWaitingData == 0 &&
+                enet_list_empty(&server->peers[0].channels[0].incomingReliableCommands);
         }
     }
     return 0;
@@ -94,5 +121,5 @@ TEST(a_large_reliable_packet_survives_loss_and_sequence_wrap) {
     delivered = server && client && enet_test_send_large_packet(client, server);
     if (client) enet_host_destroy(client);
     if (server) enet_host_destroy(server);
-    ASSERT_THAT(delivered, 1, "the entire packet and the next reliable send should arrive in order");
+    ASSERT_THAT(delivered, 1, "the packet and the next reliable send should arrive once, with no stale reassembly after a duplicate");
 }
