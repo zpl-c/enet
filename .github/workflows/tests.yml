@@ -88,6 +88,8 @@ jobs:
     needs: [prep]
     steps:
       - uses: actions/checkout@v1
+      - name: Compile allocator macros and public declarations as C99
+        run: clang -std=gnu99 -Werror -Iinclude -fsyntax-only test/build.c test/shared.c
       - name: Run cmake generator
         run: cmake -B build -DENET_TEST=1
       - name: Run build on Linux

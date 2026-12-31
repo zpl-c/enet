@@ -1,7 +1,13 @@
 #define _WINSOCK_DEPRECATED_NO_WARNINGS
 
+/* Memory trackers can define function-like macros before including ENet (#36). */
+#include <stdlib.h>
+#define malloc(size) (malloc)(size)
+#define free(ptr) (free)(ptr)
 #define ENET_IMPLEMENTATION
 #include "enet.h"
+#undef malloc
+#undef free
 #include <stdio.h>
 
 typedef struct {
