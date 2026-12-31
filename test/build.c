@@ -10,129 +10,122 @@
 #undef free
 #include <stdio.h>
 
-typedef struct {
-    ENetHost *host;
-    ENetPeer *peer;
-} Client;
-
 #ifdef ENET_USE_MORE_PEERS
 #define MAX_CLIENTS 5000
 #else
 #define MAX_CLIENTS 32
 #endif
 
-unsigned long long g_counter = 0;
-unsigned long long g_disconnected = 0;
+typedef struct {
+    ENetHost *host;
+    ENetPeer *peer;
+    int replied;
+} Client;
 
-void host_server(ENetHost *server) {
+static Client clients[MAX_CLIENTS];
+static unsigned connected, replies, disconnected, closed;
+
+/* Return the client's connection data over its own route, including for
+ * peer IDs that need the extra header byte. */
+static int service_server(ENetHost *server) {
     ENetEvent event;
-    while (enet_host_service(server, &event, 2) > 0) {
-        switch (event.type) {
-            case ENET_EVENT_TYPE_CONNECT:
-                printf("A new peer with ID %u connected from ::1:%u.\n", event.peer->incomingPeerID , event.peer->address.port);
-                /* Store any relevant client information here. */
-                event.peer->data = (void*)(g_counter++);
-                break;
-            case ENET_EVENT_TYPE_RECEIVE:
-                printf("A packet of length %zu containing %s was received from %s on channel %u.\n",
-                        event.packet->dataLength,
-                        event.packet->data,
-                        (char *)event.peer->data,
-                        event.channelID);
-
-                /* Clean up the packet now that we're done using it. */
-                enet_packet_destroy (event.packet);
-                break;
-
-            case ENET_EVENT_TYPE_DISCONNECT:
-                printf ("Peer with ID %u disconnected.\n", event.peer->incomingPeerID);
-                g_disconnected++;
-                /* Reset the peer's client information. */
-                event.peer->data = NULL;
-                break;
-
-            case ENET_EVENT_TYPE_DISCONNECT_TIMEOUT:
-                printf ("Client %u timeout.\n", event.peer->incomingPeerID);
-                g_disconnected++;
-                /* Reset the peer's client information. */
-                event.peer->data = NULL;
-                break;
-
-            case ENET_EVENT_TYPE_NONE: break;
+    int result;
+    while ((result = enet_host_service(server, &event, 0)) > 0) {
+        if (event.type == ENET_EVENT_TYPE_CONNECT) {
+            ENetPacket *packet = enet_packet_create(&event.data, sizeof(event.data), ENET_PACKET_FLAG_RELIABLE);
+            if (packet == NULL) return -1;
+            if (enet_peer_send(event.peer, 0, packet) < 0) {
+                enet_packet_destroy(packet);
+                return -1;
+            }
+            ++connected;
+        } else if (event.type == ENET_EVENT_TYPE_DISCONNECT) {
+            ++disconnected;
+        } else {
+            if (event.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(event.packet);
+            return -1;
         }
     }
+    return result;
 }
 
-int main() {
-    if (enet_initialize() != 0) {
-        printf("An error occurred while initializing ENet.\n");
-        return 1;
-    }
-
-    int i = 0;
-    ENetHost *server;
-    Client clients[MAX_CLIENTS];
-    ENetAddress address = {0};
-
-    address.host = ENET_HOST_ANY; /* Bind the server to the default localhost. */
-    address.port = 7777; /* Bind the server to port 7777. */
-
-
-    /* create a server */
-    printf("starting server...\n");
-    server = enet_host_create(&address, MAX_CLIENTS, 2, 0, 0);
-    if (server == NULL) {
-        printf("An error occurred while trying to create an ENet server host.\n");
-        return 1;
-    }
-
-    printf("starting clients...\n");
-    for (i = 0; i < MAX_CLIENTS; ++i) {
-        enet_address_set_host(&address, "127.0.0.1");
-        clients[i].host = enet_host_create(NULL, 1, 2, 0, 0);
-        clients[i].peer = enet_host_connect(clients[i].host, &address, 2, 0);
-        if (clients[i].peer == NULL) {
-            printf("coundlnt connect\n");
-            return 1;
+static int service_client(enet_uint32 id) {
+    Client *client = &clients[id];
+    ENetEvent event;
+    int result;
+    while ((result = enet_host_service(client->host, &event, 0)) > 0) {
+        if (event.type == ENET_EVENT_TYPE_RECEIVE) {
+            int match = event.packet->dataLength == sizeof(id) && memcmp(event.packet->data, &id, sizeof(id)) == 0;
+            enet_packet_destroy(event.packet);
+            if (!match || client->replied) return -1;
+            client->replied = 1;
+            ++replies;
+        } else if (event.type == ENET_EVENT_TYPE_DISCONNECT && client->replied) {
+            ++closed;
+        } else if (event.type != ENET_EVENT_TYPE_CONNECT) {
+            return -1;
         }
     }
+    return result;
+}
 
-    printf("running server...\n");
-
-    // program will make N iterations, and then exit
-    static int counter = 1000;
-
-    do {
-        host_server(server);
-
-        ENetEvent event;
-        for (i = 0; i < MAX_CLIENTS; ++i) {
-            enet_host_service(clients[i].host, &event, 0);
-        }
-
-        counter--;
-    } while (counter > 0);
-
-    printf("stopping clients...\n");
-
-    for (i = 0; i < MAX_CLIENTS; ++i) {
-        enet_peer_disconnect_now(clients[i].peer, 0);
-        enet_host_destroy(clients[i].host);
-    }
-
-    counter = 1000;
-
-    do {
-        host_server(server);
-#ifdef _WIN32
-        Sleep(1);
+static int run_clients(ENetHost *server) {
+    ENetAddress targets[2] = {0};
+    enet_uint32 i, start;
+    int closing = 0;
+    targets[0].port = targets[1].port = server->address.port;
+    if (enet_address_set_host(&targets[0], "127.0.0.1") < 0) return 1;
+#if defined(__linux__)
+    if (enet_address_set_host(&targets[1], "127.0.0.2") < 0) return 1;
+#elif !defined(ENET_IPV4_ONLY)
+    if (enet_address_set_host(&targets[1], "::1") < 0) return 1;
 #else
-        usleep(1000);
+    targets[1] = targets[0];
 #endif
-        counter--;
-    } while (g_disconnected < g_counter);
 
-    enet_host_destroy(server);
+    for (i = 0; i < MAX_CLIENTS; ++i) {
+        clients[i].host = enet_host_create(NULL, 1, 2, 0, 0);
+        if (!clients[i].host) return 1;
+        clients[i].peer = enet_host_connect(clients[i].host, &targets[i % 2], 2, i);
+        if (!clients[i].peer) return 1;
+    }
+
+    /* Drain the server between batches so thousands of simultaneous
+     * handshakes or disconnects don't overflow the UDP receive queue. */
+    start = enet_time_get();
+    while (enet_time_get() - start < 60000) {
+        for (i = 0; i < MAX_CLIENTS; ++i) {
+            if (service_client(i) < 0) return 1;
+            if ((i + 1) % 64 == 0 && service_server(server) < 0) return 1;
+        }
+        if (service_server(server) < 0) return 1;
+        if (!closing && replies == MAX_CLIENTS) {
+            if (server->connectedPeers != MAX_CLIENTS || connected != MAX_CLIENTS) return 1;
+            closing = 1;
+            for (i = 0; i < MAX_CLIENTS; ++i) enet_peer_disconnect(clients[i].peer, 0);
+        }
+        if (closed == MAX_CLIENTS && disconnected == MAX_CLIENTS) return 0;
+    }
+    return 1;
+}
+
+int main(void) {
+    ENetAddress address = {0};
+    ENetHost *server;
+    unsigned i;
+    int status;
+    if (enet_initialize() != 0) return 1;
+
+    address.host = ENET_HOST_ANY;
+    server = enet_host_create(&address, MAX_CLIENTS, 2, 0, 0);
+    status = server == NULL || run_clients(server);
+    printf("%u clients: %u connected, %u replies, %u server and %u client disconnects.\n",
+           (unsigned)MAX_CLIENTS, connected, replies, disconnected, closed);
+
+    for (i = 0; i < MAX_CLIENTS; ++i) {
+        if (clients[i].host != NULL) enet_host_destroy(clients[i].host);
+    }
+    if (server != NULL) enet_host_destroy(server);
     enet_deinitialize();
-    return 0;
+    return status;
 }
