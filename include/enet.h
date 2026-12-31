@@ -96,6 +96,7 @@
     #include <ws2tcpip.h>
     #include <mmsystem.h>
     #include <ws2ipdef.h>
+    #include <mswsock.h>
 
     #include <intrin.h>
 
@@ -583,6 +584,13 @@ extern "C" {
     #define in6_equal(a, b) enet_host_equal(a, b)  /* backward compat */
 #endif
 
+    /** Destination address and interface of a received datagram (used internally). */
+    typedef struct _ENetSocketPacketInfo {
+        ENetAddress address;
+        enet_uint32 interfaceIndex;
+        int valid;
+    } ENetSocketPacketInfo;
+
     /**
      * Packet flag bit constants.
      *
@@ -865,6 +873,8 @@ extern "C" {
         size_t                duplicatePeers;     /**< optional number of allowed peers from duplicate IPs, defaults to ENET_PROTOCOL_MAXIMUM_PEER_ID */
         size_t                maximumPacketSize;  /**< the maximum allowable packet size that may be sent or received on a peer */
         size_t                maximumWaitingData; /**< the maximum aggregate amount of buffer space a peer may use waiting for packets to be delivered */
+        ENetSocketPacketInfo  receivedPacketInfo; /**< local destination of the last received datagram */
+        ENetSocketPacketInfo *peerPacketInfos;    /**< local reply address for each peer */
     } ENetHost;
 
     /**
@@ -1103,6 +1113,47 @@ extern "C" {
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+static int enet_socket_send_with_info(ENetSocket, const ENetAddress *, const ENetBuffer *, size_t, const ENetSocketPacketInfo *);
+static int enet_socket_receive_with_info(ENetSocket, ENetAddress *, ENetBuffer *, size_t, ENetSocketPacketInfo *);
+
+#ifdef _WIN32
+static LPFN_WSARECVMSG enet_recvmsg_function = NULL;
+static LPFN_WSASENDMSG enet_sendmsg_function = NULL;
+#endif
+
+static void enet_socket_enable_packet_info(ENetSocket socket) {
+    int enabled = 1;
+#ifndef ENET_IPV4_ONLY
+#ifdef _WIN32
+    setsockopt(socket, IPPROTO_IPV6, IPV6_PKTINFO, (const char *)&enabled, sizeof(enabled));
+#elif defined(IPV6_RECVPKTINFO)
+    setsockopt(socket, IPPROTO_IPV6, IPV6_RECVPKTINFO, (const char *)&enabled, sizeof(enabled));
+#elif defined(IPV6_PKTINFO)
+    setsockopt(socket, IPPROTO_IPV6, IPV6_PKTINFO, (const char *)&enabled, sizeof(enabled));
+#endif
+#endif
+#if defined(IP_PKTINFO)
+    setsockopt(socket, IPPROTO_IP, IP_PKTINFO, (const char *)&enabled, sizeof(enabled));
+#elif defined(IP_RECVDSTADDR)
+    setsockopt(socket, IPPROTO_IP, IP_RECVDSTADDR, (const char *)&enabled, sizeof(enabled));
+#endif
+#ifdef _WIN32
+    {
+        DWORD bytes = 0;
+        GUID receiveGuid = WSAID_WSARECVMSG;
+        GUID sendGuid = WSAID_WSASENDMSG;
+        if (WSAIoctl(socket, SIO_GET_EXTENSION_FUNCTION_POINTER, &receiveGuid, sizeof(receiveGuid),
+            &enet_recvmsg_function, sizeof(enet_recvmsg_function), &bytes, NULL, NULL) == SOCKET_ERROR) {
+            enet_recvmsg_function = NULL;
+        }
+        if (WSAIoctl(socket, SIO_GET_EXTENSION_FUNCTION_POINTER, &sendGuid, sizeof(sendGuid),
+            &enet_sendmsg_function, sizeof(enet_sendmsg_function), &bytes, NULL, NULL) == SOCKET_ERROR) {
+            enet_sendmsg_function = NULL;
+        }
+    }
+#endif
+}
 
 // =======================================================================//
 // !
@@ -1924,6 +1975,7 @@ extern "C" {
         peer->state                      = ENET_PEER_STATE_ACKNOWLEDGING_CONNECT;
         peer->connectID                  = command->connect.connectID;
         peer->address                    = host->receivedAddress;
+        host->peerPacketInfos[peer->incomingPeerID] = host->receivedPacketInfo;
         peer->mtu                        = host->mtu;
         peer->outgoingPeerID             = ENET_NET_TO_HOST_16(command->connect.outgoingPeerID);
         peer->incomingBandwidth          = ENET_NET_TO_HOST_32(command->connect.incomingBandwidth);
@@ -2689,6 +2741,9 @@ extern "C" {
         if (peer != NULL) {
             peer->address.host       = host->receivedAddress.host;
             peer->address.port       = host->receivedAddress.port;
+            if (host->receivedPacketInfo.valid) {
+                host->peerPacketInfos[peerID] = host->receivedPacketInfo;
+            }
             peer->incomingDataTotal += host->receivedDataLength;
             peer->totalDataReceived += host->receivedDataLength;
         }
@@ -2853,7 +2908,7 @@ extern "C" {
             // buffer.dataLength = sizeof (host->packetData[0]);
             buffer.dataLength = host->mtu;
 
-            receivedLength    = enet_socket_receive(host->socket, &host->receivedAddress, &buffer, 1);
+            receivedLength    = enet_socket_receive_with_info(host->socket, &host->receivedAddress, &buffer, 1, &host->receivedPacketInfo);
 
             if (receivedLength == -2)
                 continue;
@@ -3350,7 +3405,8 @@ extern "C" {
                 }
 
                 currentPeer->lastSendTime = host->serviceTime;
-                sentLength = enet_socket_send(host->socket, &currentPeer->address, host->buffers, host->bufferCount);
+                sentLength = enet_socket_send_with_info(host->socket, &currentPeer->address, host->buffers, host->bufferCount,
+                    &host->peerPacketInfos[currentPeer->incomingPeerID]);
                 enet_protocol_remove_sent_unreliable_commands(currentPeer, &sentUnreliableCommands);
 
                 if (sentLength < 0) {
@@ -3964,6 +4020,7 @@ extern "C" {
      */
     void enet_peer_reset(ENetPeer *peer) {
         enet_peer_on_disconnect(peer);
+        memset(&peer->host->peerPacketInfos[peer->incomingPeerID], 0, sizeof(ENetSocketPacketInfo));
 
         // We don't want to reset connectID here, otherwise, we can't get it in the Disconnect event
         // peer->connectID                     = 0;
@@ -4620,18 +4677,30 @@ extern "C" {
 
         memset(host->peers, 0, peerCount * sizeof(ENetPeer));
 
+        host->peerPacketInfos = (ENetSocketPacketInfo *) enet_malloc(peerCount * sizeof(ENetSocketPacketInfo));
+        if (host->peerPacketInfos == NULL) {
+            enet_free(host->peers);
+            enet_free(host);
+            return NULL;
+        }
+        memset(host->peerPacketInfos, 0, peerCount * sizeof(ENetSocketPacketInfo));
+
         host->socket = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
 #ifndef ENET_IPV4_ONLY
         if (host->socket != ENET_SOCKET_NULL) {
             enet_socket_set_option (host->socket, ENET_SOCKOPT_IPV6_V6ONLY, 0);
         }
 #endif
+        if (host->socket != ENET_SOCKET_NULL) {
+            enet_socket_enable_packet_info(host->socket);
+        }
 
         if (host->socket == ENET_SOCKET_NULL || (address != NULL && enet_socket_bind(host->socket, address) < 0)) {
             if (host->socket != ENET_SOCKET_NULL) {
                 enet_socket_destroy(host->socket);
             }
 
+            enet_free(host->peerPacketInfos);
             enet_free(host->peers);
             enet_free(host);
 
@@ -4727,6 +4796,7 @@ extern "C" {
             (*host->compressor.destroy)(host->compressor.context);
         }
 
+        enet_free(host->peerPacketInfos);
         enet_free(host->peers);
         enet_free(host);
     }
@@ -5998,13 +6068,33 @@ extern "C" {
         }
     }
 
-    int enet_socket_send(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers, size_t bufferCount) {
+    /* Packet-info payloads are fixed by the socket API. Use local definitions
+     * because glibc exposes in6_pktinfo only with GNU feature macros. */
+    typedef struct _ENetIPv6PacketInfo {
+        struct in6_addr address;
+        unsigned int interfaceIndex;
+    } ENetIPv6PacketInfo;
+
+#if defined(__linux__) && defined(IP_PKTINFO)
+    typedef struct _ENetIPv4PacketInfo {
+        unsigned int interfaceIndex;
+        struct in_addr source;
+        struct in_addr destination;
+    } ENetIPv4PacketInfo;
+#endif
+
+    static int enet_socket_send_with_info(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers,
+        size_t bufferCount, const ENetSocketPacketInfo *source) {
         struct msghdr msgHdr;
 #ifdef ENET_IPV4_ONLY
         struct sockaddr_in sin;
 #else
         struct sockaddr_in6 sin;
 #endif
+        union {
+            struct cmsghdr alignment;
+            char bytes[CMSG_SPACE(sizeof(ENetIPv6PacketInfo)) + CMSG_SPACE(sizeof(enet_uint32) + 2 * sizeof(struct in_addr))];
+        } control;
         int sentLength;
 
         memset(&msgHdr, 0, sizeof(struct msghdr));
@@ -6032,6 +6122,64 @@ extern "C" {
 #endif
         }
 
+        if (source != NULL && source->valid) {
+            struct cmsghdr *message;
+#ifdef ENET_IPV4_ONLY
+            int ipv4 = 1;
+#else
+            int ipv4 = memcmp(source->address.host.s6_addr, enet_v4_anyaddr.s6_addr, 12) == 0;
+#endif
+            msgHdr.msg_control = control.bytes;
+            msgHdr.msg_controllen = sizeof(control.bytes);
+            message = CMSG_FIRSTHDR(&msgHdr);
+            if (ipv4) {
+#if defined(__linux__) && defined(IP_PKTINFO)
+                ENetIPv4PacketInfo info;
+                memset(&info, 0, sizeof(info));
+                info.interfaceIndex = source->interfaceIndex;
+#ifdef ENET_IPV4_ONLY
+                info.source = source->address.host;
+#else
+                memcpy(&info.source, source->address.host.s6_addr + 12, sizeof(info.source));
+#endif
+                message->cmsg_level = IPPROTO_IP;
+                message->cmsg_type = IP_PKTINFO;
+                message->cmsg_len = CMSG_LEN(sizeof(info));
+                memcpy(CMSG_DATA(message), &info, sizeof(info));
+#elif defined(IP_SENDSRCADDR)
+                struct in_addr info;
+#ifdef ENET_IPV4_ONLY
+                info = source->address.host;
+#else
+                memcpy(&info, source->address.host.s6_addr + 12, sizeof(info));
+#endif
+                message->cmsg_level = IPPROTO_IP;
+                message->cmsg_type = IP_SENDSRCADDR;
+                message->cmsg_len = CMSG_LEN(sizeof(info));
+                memcpy(CMSG_DATA(message), &info, sizeof(info));
+#else
+                msgHdr.msg_control = NULL;
+                msgHdr.msg_controllen = 0;
+#endif
+            } else {
+#if !defined(ENET_IPV4_ONLY) && defined(IPV6_PKTINFO)
+                ENetIPv6PacketInfo info;
+                info.address = source->address.host;
+                info.interfaceIndex = source->interfaceIndex;
+                message->cmsg_level = IPPROTO_IPV6;
+                message->cmsg_type = IPV6_PKTINFO;
+                message->cmsg_len = CMSG_LEN(sizeof(info));
+                memcpy(CMSG_DATA(message), &info, sizeof(info));
+#else
+                msgHdr.msg_control = NULL;
+                msgHdr.msg_controllen = 0;
+#endif
+            }
+            if (msgHdr.msg_control != NULL) {
+                msgHdr.msg_controllen = message->cmsg_len;
+            }
+        }
+
         msgHdr.msg_iov    = (struct iovec *) buffers;
         msgHdr.msg_iovlen = bufferCount;
 
@@ -6053,15 +6201,24 @@ extern "C" {
         }
 
         return sentLength;
-    } /* enet_socket_send */
+    } /* enet_socket_send_with_info */
 
-    int enet_socket_receive(ENetSocket socket, ENetAddress *address, ENetBuffer *buffers, size_t bufferCount) {
+    int enet_socket_send(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers, size_t bufferCount) {
+        return enet_socket_send_with_info(socket, address, buffers, bufferCount, NULL);
+    }
+
+    static int enet_socket_receive_with_info(ENetSocket socket, ENetAddress *address, ENetBuffer *buffers,
+        size_t bufferCount, ENetSocketPacketInfo *destination) {
         struct msghdr msgHdr;
 #ifdef ENET_IPV4_ONLY
         struct sockaddr_in sin;
 #else
         struct sockaddr_in6 sin;
 #endif
+        union {
+            struct cmsghdr alignment;
+            char bytes[CMSG_SPACE(sizeof(ENetIPv6PacketInfo)) + CMSG_SPACE(sizeof(enet_uint32) + 2 * sizeof(struct in_addr))];
+        } control;
         int recvLength;
 
         memset(&msgHdr, 0, sizeof(struct msghdr));
@@ -6077,6 +6234,11 @@ extern "C" {
 
         msgHdr.msg_iov    = (struct iovec *) buffers;
         msgHdr.msg_iovlen = bufferCount;
+        if (destination != NULL) {
+            memset(destination, 0, sizeof(*destination));
+            msgHdr.msg_control = control.bytes;
+            msgHdr.msg_controllen = sizeof(control.bytes);
+        }
 
         recvLength = recvmsg(socket, &msgHdr, MSG_NOSIGNAL);
 
@@ -6123,8 +6285,56 @@ extern "C" {
 #endif
         }
 
+        if (destination != NULL && !(msgHdr.msg_flags & MSG_CTRUNC)) {
+            struct cmsghdr *message;
+            for (message = CMSG_FIRSTHDR(&msgHdr); message != NULL; message = CMSG_NXTHDR(&msgHdr, message)) {
+#if defined(__linux__) && defined(IP_PKTINFO)
+                if (message->cmsg_level == IPPROTO_IP && message->cmsg_type == IP_PKTINFO &&
+                    message->cmsg_len >= CMSG_LEN(sizeof(ENetIPv4PacketInfo))) {
+                    ENetIPv4PacketInfo info;
+                    memcpy(&info, CMSG_DATA(message), sizeof(info));
+#ifdef ENET_IPV4_ONLY
+                    destination->address.host = info.source;
+#else
+                    destination->address.host = enet_v4_anyaddr;
+                    memcpy(destination->address.host.s6_addr + 12, &info.source, sizeof(info.source));
+#endif
+                    destination->interfaceIndex = info.interfaceIndex;
+                    destination->valid = 1;
+                }
+#elif defined(IP_RECVDSTADDR)
+                if (message->cmsg_level == IPPROTO_IP && message->cmsg_type == IP_RECVDSTADDR &&
+                    message->cmsg_len >= CMSG_LEN(sizeof(struct in_addr))) {
+#ifdef ENET_IPV4_ONLY
+                    memcpy(&destination->address.host, CMSG_DATA(message), sizeof(struct in_addr));
+#else
+                    destination->address.host = enet_v4_anyaddr;
+                    memcpy(destination->address.host.s6_addr + 12, CMSG_DATA(message), sizeof(struct in_addr));
+#endif
+                    destination->valid = 1;
+                }
+#endif
+#ifndef ENET_IPV4_ONLY
+#ifdef IPV6_PKTINFO
+                if (message->cmsg_level == IPPROTO_IPV6 && message->cmsg_type == IPV6_PKTINFO &&
+                    message->cmsg_len >= CMSG_LEN(sizeof(ENetIPv6PacketInfo))) {
+                    ENetIPv6PacketInfo info;
+                    memcpy(&info, CMSG_DATA(message), sizeof(info));
+                    destination->address.host = info.address;
+                    destination->interfaceIndex = info.interfaceIndex;
+                    destination->valid = 1;
+                }
+#endif
+#endif
+            }
+        }
+
         return recvLength;
-    } /* enet_socket_receive */
+    } /* enet_socket_receive_with_info */
+
+    int enet_socket_receive(ENetSocket socket, ENetAddress *address, ENetBuffer *buffers, size_t bufferCount) {
+        return enet_socket_receive_with_info(socket, address, buffers, bufferCount, NULL);
+    }
 
     int enet_socketset_select(ENetSocket maxSocket, ENetSocketSet *readSet, ENetSocketSet *writeSet, enet_uint32 timeout) {
         struct timeval timeVal;
@@ -6629,7 +6839,8 @@ extern "C" {
         }
     }
 
-    int enet_socket_send(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers, size_t bufferCount) {
+    static int enet_socket_send_with_info(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers,
+        size_t bufferCount, const ENetSocketPacketInfo *source) {
 #ifdef ENET_IPV4_ONLY
         struct sockaddr_in sin = {0};
 #else
@@ -6648,6 +6859,55 @@ extern "C" {
             sin.sin6_addr       = address->host;
             sin.sin6_scope_id   = address->sin6_scope_id;
 #endif
+        }
+
+        if (source != NULL && source->valid && enet_sendmsg_function != NULL) {
+            WSAMSG message = {0};
+            union {
+                WSACMSGHDR alignment;
+                char bytes[WSA_CMSG_SPACE(sizeof(IN6_PKTINFO)) + WSA_CMSG_SPACE(sizeof(IN_PKTINFO))];
+            } control;
+            LPWSACMSGHDR header;
+#ifdef ENET_IPV4_ONLY
+            int ipv4 = 1;
+#else
+            int ipv4 = memcmp(source->address.host.s6_addr, enet_v4_anyaddr.s6_addr, 12) == 0;
+#endif
+            message.name = address != NULL ? (LPSOCKADDR)&sin : NULL;
+            message.namelen = address != NULL ? sizeof(sin) : 0;
+            message.lpBuffers = (LPWSABUF)buffers;
+            message.dwBufferCount = (DWORD)bufferCount;
+            message.Control.buf = control.bytes;
+            message.Control.len = sizeof(control.bytes);
+            header = WSA_CMSG_FIRSTHDR(&message);
+            if (ipv4) {
+                IN_PKTINFO info = {0};
+#ifdef ENET_IPV4_ONLY
+                info.ipi_addr = source->address.host;
+#else
+                memcpy(&info.ipi_addr, source->address.host.s6_addr + 12, sizeof(info.ipi_addr));
+#endif
+                info.ipi_ifindex = source->interfaceIndex;
+                header->cmsg_level = IPPROTO_IP;
+                header->cmsg_type = IP_PKTINFO;
+                header->cmsg_len = WSA_CMSG_LEN(sizeof(info));
+                memcpy(WSA_CMSG_DATA(header), &info, sizeof(info));
+            } else {
+#ifndef ENET_IPV4_ONLY
+                IN6_PKTINFO info = {0};
+                info.ipi6_addr = source->address.host;
+                info.ipi6_ifindex = source->interfaceIndex;
+                header->cmsg_level = IPPROTO_IPV6;
+                header->cmsg_type = IPV6_PKTINFO;
+                header->cmsg_len = WSA_CMSG_LEN(sizeof(info));
+                memcpy(WSA_CMSG_DATA(header), &info, sizeof(info));
+#endif
+            }
+            message.Control.len = header->cmsg_len;
+            if (enet_sendmsg_function(socket, &message, 0, &sentLength, NULL, NULL) == SOCKET_ERROR) {
+                return WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
+            }
+            return (int)sentLength;
         }
 
         if (WSASendTo(socket,
@@ -6670,7 +6930,12 @@ extern "C" {
         return (int) sentLength;
     }
 
-    int enet_socket_receive(ENetSocket socket, ENetAddress *address, ENetBuffer *buffers, size_t bufferCount) {
+    int enet_socket_send(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers, size_t bufferCount) {
+        return enet_socket_send_with_info(socket, address, buffers, bufferCount, NULL);
+    }
+
+    static int enet_socket_receive_with_info(ENetSocket socket, ENetAddress *address, ENetBuffer *buffers,
+        size_t bufferCount, ENetSocketPacketInfo *destination) {
 #ifdef ENET_IPV4_ONLY
         INT sinLength = sizeof(struct sockaddr_in);
         struct sockaddr_in sin = {0};
@@ -6680,7 +6945,66 @@ extern "C" {
 #endif
         DWORD flags   = 0, recvLength = 0;
 
-        if (WSARecvFrom(socket,
+        if (destination != NULL) {
+            memset(destination, 0, sizeof(*destination));
+        }
+
+        if (destination != NULL && enet_recvmsg_function != NULL) {
+            WSAMSG message = {0};
+            union {
+                WSACMSGHDR alignment;
+                char bytes[WSA_CMSG_SPACE(sizeof(IN6_PKTINFO)) + WSA_CMSG_SPACE(sizeof(IN_PKTINFO))];
+            } control;
+            LPWSACMSGHDR header;
+
+            message.name = address != NULL ? (LPSOCKADDR)&sin : NULL;
+            message.namelen = address != NULL ? sizeof(sin) : 0;
+            message.lpBuffers = (LPWSABUF)buffers;
+            message.dwBufferCount = (DWORD)bufferCount;
+            message.Control.buf = control.bytes;
+            message.Control.len = sizeof(control.bytes);
+            if (enet_recvmsg_function(socket, &message, &recvLength, NULL, NULL) == SOCKET_ERROR) {
+                switch (WSAGetLastError()) {
+                    case WSAEWOULDBLOCK:
+                    case WSAECONNRESET:
+                        return 0;
+                    case WSAEINTR:
+                    case WSAEMSGSIZE:
+                        return -2;
+                    default:
+                        return -1;
+                }
+            }
+
+            flags = message.dwFlags;
+            if (!(flags & MSG_PARTIAL)) {
+                for (header = WSA_CMSG_FIRSTHDR(&message); header != NULL; header = WSA_CMSG_NXTHDR(&message, header)) {
+                    if (header->cmsg_level == IPPROTO_IP && header->cmsg_type == IP_PKTINFO &&
+                        header->cmsg_len >= WSA_CMSG_LEN(sizeof(IN_PKTINFO))) {
+                        IN_PKTINFO info;
+                        memcpy(&info, WSA_CMSG_DATA(header), sizeof(info));
+#ifdef ENET_IPV4_ONLY
+                        destination->address.host = info.ipi_addr;
+#else
+                        destination->address.host = enet_v4_anyaddr;
+                        memcpy(destination->address.host.s6_addr + 12, &info.ipi_addr, sizeof(info.ipi_addr));
+#endif
+                        destination->interfaceIndex = info.ipi_ifindex;
+                        destination->valid = 1;
+                    }
+#ifndef ENET_IPV4_ONLY
+                    if (header->cmsg_level == IPPROTO_IPV6 && header->cmsg_type == IPV6_PKTINFO &&
+                        header->cmsg_len >= WSA_CMSG_LEN(sizeof(IN6_PKTINFO))) {
+                        IN6_PKTINFO info;
+                        memcpy(&info, WSA_CMSG_DATA(header), sizeof(info));
+                        destination->address.host = info.ipi6_addr;
+                        destination->interfaceIndex = info.ipi6_ifindex;
+                        destination->valid = 1;
+                    }
+#endif
+                }
+            }
+        } else if (WSARecvFrom(socket,
             (LPWSABUF) buffers,
             (DWORD) bufferCount,
             &recvLength,
@@ -6719,7 +7043,11 @@ extern "C" {
         }
 
         return (int) recvLength;
-    } /* enet_socket_receive */
+    } /* enet_socket_receive_with_info */
+
+    int enet_socket_receive(ENetSocket socket, ENetAddress *address, ENetBuffer *buffers, size_t bufferCount) {
+        return enet_socket_receive_with_info(socket, address, buffers, bufferCount, NULL);
+    }
 
     int enet_socketset_select(ENetSocket maxSocket, ENetSocketSet *readSet, ENetSocketSet *writeSet, enet_uint32 timeout) {
         struct timeval timeVal;
