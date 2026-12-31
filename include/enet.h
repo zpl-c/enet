@@ -875,6 +875,10 @@ extern "C" {
         size_t                maximumWaitingData; /**< the maximum aggregate amount of buffer space a peer may use waiting for packets to be delivered */
         ENetSocketPacketInfo  receivedPacketInfo; /**< local destination of the last received datagram */
         ENetSocketPacketInfo *peerPacketInfos;    /**< local reply address for each peer */
+#ifdef _WIN32
+        LPFN_WSARECVMSG       recvMsg;
+        LPFN_WSASENDMSG       sendMsg;
+#endif
     } ENetHost;
 
     /**
@@ -1114,8 +1118,8 @@ extern "C" {
 extern "C" {
 #endif
 
-static int enet_socket_send_with_info(ENetSocket, const ENetAddress *, const ENetBuffer *, size_t, const ENetSocketPacketInfo *);
-static int enet_socket_receive_with_info(ENetSocket, ENetAddress *, ENetBuffer *, size_t, ENetSocketPacketInfo *);
+static int enet_socket_send_with_info(ENetSocket, const ENetAddress *, const ENetBuffer *, size_t, const ENetPeer *);
+static int enet_socket_receive_with_info(ENetSocket, ENetAddress *, ENetBuffer *, size_t, ENetHost *);
 
 /* Darwin hides the RFC 3542 names unless a feature macro was defined before
  * the first system header. These are the stable Darwin socket option values. */
@@ -1131,12 +1135,8 @@ static int enet_socket_receive_with_info(ENetSocket, ENetAddress *, ENetBuffer *
 #endif
 #endif
 
-#ifdef _WIN32
-static LPFN_WSARECVMSG enet_recvmsg_function = NULL;
-static LPFN_WSASENDMSG enet_sendmsg_function = NULL;
-#endif
-
-static void enet_socket_enable_packet_info(ENetSocket socket) {
+static void enet_socket_enable_packet_info(ENetHost *host) {
+    ENetSocket socket = host->socket;
     int enabled = 1;
 #ifndef ENET_IPV4_ONLY
 #ifdef _WIN32
@@ -1145,25 +1145,25 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
     setsockopt(socket, IPPROTO_IPV6, ENET_IPV6_RECV_PACKET_INFO, (const char *)&enabled, sizeof(enabled));
 #endif
 #endif
-#if defined(_WIN32) && defined(IP_PKTINFO)
-    setsockopt(socket, IPPROTO_IP, IP_PKTINFO, (const char *)&enabled, sizeof(enabled));
-#elif defined(__linux__) && defined(IP_PKTINFO)
+#if (defined(_WIN32) || defined(__linux__)) && defined(IP_PKTINFO)
     setsockopt(socket, IPPROTO_IP, IP_PKTINFO, (const char *)&enabled, sizeof(enabled));
 #elif defined(IP_RECVDSTADDR)
     setsockopt(socket, IPPROTO_IP, IP_RECVDSTADDR, (const char *)&enabled, sizeof(enabled));
 #endif
 #ifdef _WIN32
     {
+        /* Resolve Winsock extensions for this socket's provider. Creating
+         * another host must not replace a live host's function pointers. */
         DWORD bytes = 0;
         GUID receiveGuid = WSAID_WSARECVMSG;
         GUID sendGuid = WSAID_WSASENDMSG;
         if (WSAIoctl(socket, SIO_GET_EXTENSION_FUNCTION_POINTER, &receiveGuid, sizeof(receiveGuid),
-            &enet_recvmsg_function, sizeof(enet_recvmsg_function), &bytes, NULL, NULL) == SOCKET_ERROR) {
-            enet_recvmsg_function = NULL;
+            &host->recvMsg, sizeof(host->recvMsg), &bytes, NULL, NULL) == SOCKET_ERROR) {
+            host->recvMsg = NULL;
         }
         if (WSAIoctl(socket, SIO_GET_EXTENSION_FUNCTION_POINTER, &sendGuid, sizeof(sendGuid),
-            &enet_sendmsg_function, sizeof(enet_sendmsg_function), &bytes, NULL, NULL) == SOCKET_ERROR) {
-            enet_sendmsg_function = NULL;
+            &host->sendMsg, sizeof(host->sendMsg), &bytes, NULL, NULL) == SOCKET_ERROR) {
+            host->sendMsg = NULL;
         }
     }
 #endif
@@ -2922,7 +2922,7 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
             // buffer.dataLength = sizeof (host->packetData[0]);
             buffer.dataLength = host->mtu;
 
-            receivedLength    = enet_socket_receive_with_info(host->socket, &host->receivedAddress, &buffer, 1, &host->receivedPacketInfo);
+            receivedLength    = enet_socket_receive_with_info(host->socket, &host->receivedAddress, &buffer, 1, host);
 
             if (receivedLength == -2)
                 continue;
@@ -3419,8 +3419,7 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
                 }
 
                 currentPeer->lastSendTime = host->serviceTime;
-                sentLength = enet_socket_send_with_info(host->socket, &currentPeer->address, host->buffers, host->bufferCount,
-                    &host->peerPacketInfos[currentPeer->incomingPeerID]);
+                sentLength = enet_socket_send_with_info(host->socket, &currentPeer->address, host->buffers, host->bufferCount, currentPeer);
                 enet_protocol_remove_sent_unreliable_commands(currentPeer, &sentUnreliableCommands);
 
                 if (sentLength < 0) {
@@ -4706,7 +4705,7 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
         }
 #endif
         if (host->socket != ENET_SOCKET_NULL) {
-            enet_socket_enable_packet_info(host->socket);
+            enet_socket_enable_packet_info(host);
         }
 
         if (host->socket == ENET_SOCKET_NULL || (address != NULL && enet_socket_bind(host->socket, address) < 0)) {
@@ -6098,7 +6097,8 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
 #endif
 
     static int enet_socket_send_with_info(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers,
-        size_t bufferCount, const ENetSocketPacketInfo *source) {
+        size_t bufferCount, const ENetPeer *peer) {
+        const ENetSocketPacketInfo *source = peer != NULL ? &peer->host->peerPacketInfos[peer->incomingPeerID] : NULL;
         /* Send the datagram to the peer while pinning its source to the local
          * address and interface on which that peer reached the host. */
         struct msghdr msgHdr;
@@ -6232,7 +6232,8 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
     }
 
     static int enet_socket_receive_with_info(ENetSocket socket, ENetAddress *address, ENetBuffer *buffers,
-        size_t bufferCount, ENetSocketPacketInfo *destination) {
+        size_t bufferCount, ENetHost *host) {
+        ENetSocketPacketInfo *destination = host != NULL ? &host->receivedPacketInfo : NULL;
         struct msghdr msgHdr;
 #ifdef ENET_IPV4_ONLY
         struct sockaddr_in sin;
@@ -6864,7 +6865,8 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
     }
 
     static int enet_socket_send_with_info(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers,
-        size_t bufferCount, const ENetSocketPacketInfo *source) {
+        size_t bufferCount, const ENetPeer *peer) {
+        const ENetSocketPacketInfo *source = peer != NULL ? &peer->host->peerPacketInfos[peer->incomingPeerID] : NULL;
 #ifdef ENET_IPV4_ONLY
         struct sockaddr_in sin = {0};
 #else
@@ -6885,7 +6887,7 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
 #endif
         }
 
-        if (source != NULL && source->valid && enet_sendmsg_function != NULL) {
+        if (source != NULL && source->valid && peer->host->sendMsg != NULL) {
             WSAMSG message = {0};
             union {
                 WSACMSGHDR alignment;
@@ -6931,7 +6933,7 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
 #endif
             }
             message.Control.len = controlLength;
-            if (enet_sendmsg_function(socket, &message, 0, &sentLength, NULL, NULL) == SOCKET_ERROR) {
+            if (peer->host->sendMsg(socket, &message, 0, &sentLength, NULL, NULL) == SOCKET_ERROR) {
                 return WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
             }
             return (int)sentLength;
@@ -6962,7 +6964,8 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
     }
 
     static int enet_socket_receive_with_info(ENetSocket socket, ENetAddress *address, ENetBuffer *buffers,
-        size_t bufferCount, ENetSocketPacketInfo *destination) {
+        size_t bufferCount, ENetHost *host) {
+        ENetSocketPacketInfo *destination = host != NULL ? &host->receivedPacketInfo : NULL;
 #ifdef ENET_IPV4_ONLY
         INT sinLength = sizeof(struct sockaddr_in);
         struct sockaddr_in sin = {0};
@@ -6976,7 +6979,7 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
             memset(destination, 0, sizeof(*destination));
         }
 
-        if (destination != NULL && enet_recvmsg_function != NULL) {
+        if (destination != NULL && host->recvMsg != NULL) {
             WSAMSG message = {0};
             union {
                 WSACMSGHDR alignment;
@@ -6990,7 +6993,7 @@ static void enet_socket_enable_packet_info(ENetSocket socket) {
             message.dwBufferCount = (DWORD)bufferCount;
             message.Control.buf = control.bytes;
             message.Control.len = sizeof(control.bytes);
-            if (enet_recvmsg_function(socket, &message, &recvLength, NULL, NULL) == SOCKET_ERROR) {
+            if (host->recvMsg(socket, &message, &recvLength, NULL, NULL) == SOCKET_ERROR) {
                 switch (WSAGetLastError()) {
                     case WSAEWOULDBLOCK:
                     case WSAECONNRESET:
