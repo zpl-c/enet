@@ -27,7 +27,17 @@ static int enet_test_send_packets(int useChecksum, enet_uint16 port, size_t firs
         return -1;
     }
 
+#ifdef ENET_USE_MORE_PEERS
+    /* Reserve the low slots without opening 2048 sockets. The first free peer ID now needs an extra header byte. */
+    server = enet_host_create(&address, 2049, 1, 0, 0);
+    if (server != NULL) {
+        for (size_t i = 0; i < 2048; ++i) {
+            server->peers[i].state = ENET_PEER_STATE_ZOMBIE;
+        }
+    }
+#else
     server = enet_host_create(&address, 1, 1, 0, 0);
+#endif
     client = enet_host_create(NULL, 1, 1, 0, 0);
 
     if (server != NULL && client != NULL) {
@@ -58,7 +68,7 @@ static int enet_test_send_packets(int useChecksum, enet_uint16 port, size_t firs
                 if (event.type == ENET_EVENT_TYPE_RECEIVE) { enet_packet_destroy(event.packet); }
             }
 
-            /* Queue both packets back to back, and flush once, so that they leave in a single datagram. */
+            /* Flush once so the sender packs both commands together if the full header leaves enough room. */
             if (!sent && serverConnected && clientConnected) {
                 enet_peer_send(peer, 0, enet_packet_create(data, firstLength, ENET_PACKET_FLAG_RELIABLE));
                 if (secondLength > 0) {
@@ -99,8 +109,12 @@ TEST(packets_filling_the_mtu_arrive_with_a_checksum) {
 TEST(packets_within_the_checksum_size_of_the_mtu_arrive_with_a_checksum) {
     size_t slack;
 
-    /* From 1 to 4 bytes short of the MTU. At 4 the datagram, checksum included, is exactly as large as the MTU. */
-    for (slack = 1; slack <= sizeof(enet_uint32); ++slack) {
+    /* Cover the last byte that forces a split and the first one that lets both commands fit. */
+    size_t overhead = sizeof(enet_uint32);
+#ifdef ENET_USE_MORE_PEERS
+    overhead += sizeof(enet_uint8);
+#endif
+    for (slack = 1; slack <= overhead; ++slack) {
         ASSERT_THAT(enet_test_packed_datagram(1, 49723, slack), 2,
                     "with a checksum set, two reliable packets just under the MTU should both arrive");
     }

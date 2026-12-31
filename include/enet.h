@@ -3182,6 +3182,20 @@ extern "C" {
         return canPing;
     } /* enet_protocol_send_reliable_outgoing_commands */
 
+    /* Reserve the sent time even if an unreliable command precedes the first reliable one. */
+    static size_t enet_protocol_maximum_header_size(const ENetPeer *peer) {
+        size_t size = sizeof(ENetProtocolHeader);
+#ifdef ENET_USE_MORE_PEERS
+        if (peer->outgoingPeerID > 0x07FF) {
+            size += sizeof(enet_uint8);
+        }
+#endif
+        if (peer->host->checksum != NULL) {
+            size += sizeof(enet_uint32);
+        }
+        return size;
+    }
+
     static int enet_protocol_send_outgoing_commands(ENetHost *host, ENetEvent *event, int checkForTimeouts) {
         enet_uint8 headerData[
             sizeof(ENetProtocolHeader) 
@@ -3201,21 +3215,18 @@ extern "C" {
 
         for (; sendPass <= continueSending; ++ sendPass)
             for(currentPeer = host->peers; currentPeer < &host->peers[host->peerCount]; ++currentPeer) {
+                size_t headerSize;
                 if (currentPeer->state == ENET_PEER_STATE_DISCONNECTED || currentPeer->state == ENET_PEER_STATE_ZOMBIE || (sendPass > 0 && ! (currentPeer->flags & ENET_PEER_FLAG_CONTINUE_SENDING))) {
                     continue;
                 }
 
                 currentPeer->flags &= ~ ENET_PEER_FLAG_CONTINUE_SENDING;
 
+                headerSize         = enet_protocol_maximum_header_size(currentPeer);
                 host->headerFlags  = 0;
                 host->commandCount = 0;
                 host->bufferCount  = 1;
-                host->packetSize   = sizeof(ENetProtocolHeader);
-
-                /* the checksum is written right after the header, so it comes out of the same mtu budget */
-                if (host->checksum != NULL) {
-                    host->packetSize += sizeof(enet_uint32);
-                }
+                host->packetSize   = headerSize;
 
                 if (!enet_list_empty(&currentPeer->acknowledgements)) {
                     enet_protocol_send_acknowledgements(host, currentPeer);
@@ -3283,7 +3294,7 @@ extern "C" {
 
                 shouldCompress = 0;
                 if (host->compressor.context != NULL && host->compressor.compress != NULL) {
-                    size_t originalSize = host->packetSize - sizeof(ENetProtocolHeader) - (host->checksum != NULL ? sizeof(enet_uint32) : 0),
+                    size_t originalSize = host->packetSize - headerSize,
                       compressedSize    = host->compressor.compress(host->compressor.context, &host->buffers[1], host->bufferCount - 1, originalSize, host->packetData[1], originalSize);
                     if (compressedSize > 0 && compressedSize < originalSize) {
                         host->headerFlags |= ENET_PROTOCOL_HEADER_FLAG_COMPRESSED;
@@ -3717,10 +3728,7 @@ extern "C" {
 
         channel = &peer->channels[channelID];
 
-        fragmentLength = peer->mtu - sizeof(ENetProtocolHeader) - sizeof(ENetProtocolSendFragment);
-        if (peer->host->checksum != NULL) {
-            fragmentLength -= sizeof(enet_uint32);
-        }
+        fragmentLength = peer->mtu - enet_protocol_maximum_header_size(peer) - sizeof(ENetProtocolSendFragment);
 
         if (packet->dataLength > fragmentLength) {
             enet_uint32 fragmentCount = (packet->dataLength + fragmentLength - 1) / fragmentLength, fragmentNumber, fragmentOffset;
