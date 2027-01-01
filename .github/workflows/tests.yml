@@ -90,6 +90,11 @@ jobs:
       - uses: actions/checkout@v1
       - name: Compile the smoke test, public declarations and unit tests as C99
         run: clang -std=gnu99 -Werror -Iinclude -fsyntax-only test/build.c test/shared.c test/units/test_main.c
+      - name: Check C prototypes and C++ callback compatibility
+        run: |
+          gcc -std=gnu99 -Werror -Wpedantic -Wstrict-prototypes -Iinclude -fsyntax-only test/library.c test/shared.c
+          clang -std=gnu99 -Werror -Wpedantic -Wstrict-prototypes -Iinclude -fsyntax-only test/library.c test/shared.c
+          clang++ -std=c++11 -Werror -Wpedantic -Iinclude -x c++ -fsyntax-only test/shared.c
       - name: Test without ancillary messages, 64-bit atomics or modern IPv4 resolver APIs
         run: |
           clang -std=gnu99 -Werror -Iinclude test/portable.c -o portable

@@ -1064,7 +1064,7 @@ extern "C" {
 
     ENET_API void *      enet_packet_get_data(ENetPacket *);
     ENET_API enet_uint32 enet_packet_get_length(ENetPacket *);
-    ENET_API void        enet_packet_set_free_callback(ENetPacket *, void *);
+    ENET_API void        enet_packet_set_free_callback(ENetPacket *, ENetPacketFreeCallback);
 
     ENET_API ENetPacket * enet_packet_create_offset(const void *, size_t, size_t, enet_uint32);
     ENET_API enet_uint32  enet_crc32(const ENetBuffer *, size_t);
@@ -1112,6 +1112,17 @@ extern "C" {
 
 #ifdef __cplusplus
 }
+
+#if __cplusplus >= 201103L || defined(_MSC_VER)
+/* Before 2.10, C++ callers had to cast callbacks to void *. Keep those
+ * calls working while preferring the typed C function for null pointers. */
+extern "C++" {
+    template <typename = void>
+    inline void enet_packet_set_free_callback(ENetPacket *packet, void *callback) {
+        enet_packet_set_free_callback(packet, reinterpret_cast<ENetPacketFreeCallback>(callback));
+    }
+}
+#endif
 #endif
 
 #if defined(ENET_IMPLEMENTATION) && !defined(ENET_IMPLEMENTATION_DONE)
@@ -3810,8 +3821,8 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
         return packet->dataLength;
     }
 
-    void enet_packet_set_free_callback(ENetPacket *packet, void *callback) {
-        packet->freeCallback = (ENetPacketFreeCallback)callback;
+    void enet_packet_set_free_callback(ENetPacket *packet, ENetPacketFreeCallback callback) {
+        packet->freeCallback = callback;
     }
 
     /** Queues a packet to be sent.
@@ -5241,7 +5252,7 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
         #undef internal_clock_gettime
         #define internal_clock_gettime _clock_gettime
 
-        static LARGE_INTEGER getFILETIMEoffset() {
+        static LARGE_INTEGER getFILETIMEoffset(void) {
             SYSTEMTIME s;
             FILETIME f;
             LARGE_INTEGER t;
@@ -5318,7 +5329,7 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
         }
     #endif
 
-    enet_uint32 enet_time_get() {
+    enet_uint32 enet_time_get(void) {
         struct timespec ts;
     #if defined(CLOCK_MONOTONIC_RAW)
         internal_clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
