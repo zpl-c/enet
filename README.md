@@ -57,6 +57,8 @@ On platforms without `poll.h`, define `ENET_USE_SELECT` before including the sin
 
 If your target lacks 64-bit atomics, define `ENET_NO_ATOMICS` when compiling the implementation or use `-DENET_NO_ATOMICS=ON` with CMake. GCC and Clang select this automatically on targets without 64-bit compare-and-swap. In this mode `enet_time_get()` uses the system monotonic clock's origin. Use differences between timestamps to measure elapsed time.
 
+On Unix-like systems, `ENET_IPV4_ONLY` builds can use `gethostbyname` and `gethostbyaddr` when the modern resolver is unavailable. ENet detects missing resolver flags, or you can define `ENET_NO_GETADDRINFO` explicitly. On systems without `CMSG_SPACE`, ENet uses `sendto` and `recvfrom`. Bind the server to a specific local address if replies must use that address, since this fallback cannot select a source address per datagram.
+
 Download file [releases/latest/enet.h](https://github.com/zpl-c/enet/releases/latest/download/enet.h) and just add to your project.
 
 ## Usage (Shared library)
