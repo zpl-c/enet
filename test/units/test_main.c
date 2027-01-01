@@ -9,7 +9,7 @@
 #include "test_fragments.h"
 #include "test_throttle.c"
 
-int main() {
+int main(void) {
     if (enet_initialize() != 0) {
         printf("An error occurred while initializing ENet.\n");
         return 1;

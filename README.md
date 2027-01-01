@@ -77,7 +77,7 @@ Use it:
 #include <enet.h>
 #include <stdio.h>
 
-int main() {
+int main(void) {
     if (enet_initialize () != 0) {
         printf("An error occurred while initializing ENet.\n");
         return 1;
@@ -103,7 +103,7 @@ Use it:
 #include <enet.h>
 #include <stdio.h>
 
-int main() {
+int main(void) {
     if (enet_initialize () != 0) {
         printf("An error occurred while initializing ENet.\n");
         return 1;
