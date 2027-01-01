@@ -86,20 +86,22 @@ jobs:
     name: Test Linux
     runs-on: ubuntu-latest
     needs: [prep]
+    env:
+      WARN_FLAGS: -Werror -Wall -Wextra -Wpedantic
     steps:
       - uses: actions/checkout@v1
       - name: Check the library and tests as C99 and the callback API as C++
         run: |
           for compiler in gcc clang; do
-            "$compiler" -std=gnu99 -Werror -Wpedantic -Wstrict-prototypes -Iinclude -fsyntax-only \
+            "$compiler" -std=gnu99 $WARN_FLAGS -Wstrict-prototypes -Iinclude -fsyntax-only \
               test/library.c test/build.c test/shared.c test/units/test_main.c
           done
-          clang++ -std=c++11 -Werror -Wpedantic -Iinclude -x c++ -fsyntax-only test/shared.c
+          clang++ -std=c++11 $WARN_FLAGS -Iinclude -x c++ -fsyntax-only test/shared.c
       - name: Test without ancillary messages, 64-bit atomics or modern IPv4 resolver APIs
         run: |
-          clang -std=gnu99 -Werror -Iinclude test/portable.c -o portable
+          clang -std=gnu99 $WARN_FLAGS -Wstrict-prototypes -Iinclude test/portable.c -o portable
           ./portable
-          clang -std=gnu99 -Werror -Iinclude -DENET_IPV4_ONLY test/portable.c -o portable_ipv4
+          clang -std=gnu99 $WARN_FLAGS -Wstrict-prototypes -Iinclude -DENET_IPV4_ONLY test/portable.c -o portable_ipv4
           ./portable_ipv4
       - name: Run cmake generator
         run: cmake -B build -DENET_TEST=1
