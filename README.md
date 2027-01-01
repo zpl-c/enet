@@ -55,6 +55,8 @@ specific so that the library remains flexible, portable, and easily embeddable.
 
 On platforms without `poll.h`, define `ENET_USE_SELECT` before including the single header, or configure the CMake build with `-DENET_USE_SELECT=ON`. The default on non-Windows platforms remains `poll`.
 
+If your target lacks 64-bit atomics, define `ENET_NO_ATOMICS` when compiling the implementation or use `-DENET_NO_ATOMICS=ON` with CMake. GCC and Clang select this automatically on targets without 64-bit compare-and-swap. In this mode `enet_time_get()` uses the system monotonic clock's origin. Use differences between timestamps to measure elapsed time.
+
 Download file [releases/latest/enet.h](https://github.com/zpl-c/enet/releases/latest/download/enet.h) and just add to your project.
 
 ## Usage (Shared library)

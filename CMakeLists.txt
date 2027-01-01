@@ -10,6 +10,7 @@ option(ENET_TEST  "Build enet tests" ON)
 option(ENET_USE_MORE_PEERS  "Build enet with up to 65k peers support" OFF)
 option(ENET_IPV4_ONLY "Build enet with IPv4-only support (no IPv6)" OFF)
 option(ENET_USE_SELECT "Use select instead of poll on non-Windows platforms" OFF)
+option(ENET_NO_ATOMICS "Use the monotonic clock without a shared 64-bit offset" OFF)
 
 if (ENET_USE_MORE_PEERS)
     add_definitions(-DENET_USE_MORE_PEERS)
@@ -21,6 +22,10 @@ endif()
 
 if (ENET_USE_SELECT)
     add_definitions(-DENET_USE_SELECT)
+endif()
+
+if (ENET_NO_ATOMICS)
+    add_definitions(-DENET_NO_ATOMICS)
 endif()
 
 # -----------------------------

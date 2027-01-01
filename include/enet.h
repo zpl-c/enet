@@ -1169,6 +1169,11 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
 // !
 // =======================================================================//
 
+#if !defined(ENET_NO_ATOMICS) && !defined(_MSC_VER) && (defined(__GNUC__) || defined(__clang__)) && !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8)
+#define ENET_NO_ATOMICS
+#endif
+
+#ifndef ENET_NO_ATOMICS
 #if defined(_MSC_VER)
 
     #define ENET_AT_CASSERT_PRED(predicate) sizeof(char[2 * !!(predicate)-1])
@@ -1363,6 +1368,7 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
     #undef AT_HAVE_ATOMICS
 
 #endif /* defined(_MSC_VER) */
+#endif /* !ENET_NO_ATOMICS */
 
 // =======================================================================//
 // !
@@ -5300,6 +5306,19 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
     #endif
 
     enet_uint32 enet_time_get() {
+        struct timespec ts;
+    #if defined(CLOCK_MONOTONIC_RAW)
+        internal_clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+    #else
+        internal_clock_gettime(CLOCK_MONOTONIC, &ts);
+    #endif
+
+#ifdef ENET_NO_ATOMICS
+        /* Use the system clock's origin instead of racing to initialize a
+         * shared 64-bit offset. Unsigned arithmetic keeps millisecond wrap. */
+        enet_uint32 now = (enet_uint32)ts.tv_sec * 1000u + (enet_uint32)(ts.tv_nsec / 1000000);
+        return now == 0 ? 1 : now;
+#else
         // TODO enet uses 32 bit timestamps. We should modify it to use
         // 64 bit timestamps, but this is not trivial since we'd end up
         // changing half the structs in enet. For now, retain 32 bits, but
@@ -5311,13 +5330,6 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
         // some part of enet uses 0 as a special value (meaning time not set
         // for example).
         static uint64_t start_time_ns = 0;
-
-        struct timespec ts;
-    #if defined(CLOCK_MONOTONIC_RAW)
-        internal_clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
-    #else
-        internal_clock_gettime(CLOCK_MONOTONIC, &ts);
-    #endif
 
         static const uint64_t ns_in_s = 1000 * 1000 * 1000;
         static const uint64_t ns_in_ms = 1000 * 1000;
@@ -5353,6 +5365,7 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
 
         uint64_t result_in_ns = current_time_ns - offset_ns;
         return (enet_uint32)(result_in_ns / ns_in_ms);
+#endif
     }
 
 #ifdef ENET_IPV4_ONLY
