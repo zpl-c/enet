@@ -32,7 +32,7 @@ static int enet_test_count = 0;
 
 #define ENET_EXPAND(x) x
 #define GET_MACRO(_1, _2, _3, NAME, ...) NAME
-#define ASSERT_THAT(...) ENET_EXPAND( GET_MACRO(__VA_ARGS__, ASSERT_THAT_IMPL3, ASSERT_THAT_IMPL2)(__VA_ARGS__) )
+#define ASSERT_THAT(...) ENET_EXPAND( GET_MACRO(__VA_ARGS__, ASSERT_THAT_IMPL3, ASSERT_THAT_IMPL2, unused)(__VA_ARGS__) )
 
 #define ENET_TEST_REGISTER(f) \
     do { \

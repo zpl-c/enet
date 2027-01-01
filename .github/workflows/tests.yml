@@ -88,12 +88,12 @@ jobs:
     needs: [prep]
     steps:
       - uses: actions/checkout@v1
-      - name: Compile the smoke test, public declarations and unit tests as C99
-        run: clang -std=gnu99 -Werror -Wstrict-prototypes -Iinclude -fsyntax-only test/build.c test/shared.c test/units/test_main.c
-      - name: Check C prototypes and C++ callback compatibility
+      - name: Check the library and tests as C99 and the callback API as C++
         run: |
-          gcc -std=gnu99 -Werror -Wpedantic -Wstrict-prototypes -Iinclude -fsyntax-only test/library.c test/shared.c
-          clang -std=gnu99 -Werror -Wpedantic -Wstrict-prototypes -Iinclude -fsyntax-only test/library.c test/shared.c
+          for compiler in gcc clang; do
+            "$compiler" -std=gnu99 -Werror -Wpedantic -Wstrict-prototypes -Iinclude -fsyntax-only \
+              test/library.c test/build.c test/shared.c test/units/test_main.c
+          done
           clang++ -std=c++11 -Werror -Wpedantic -Iinclude -x c++ -fsyntax-only test/shared.c
       - name: Test without ancillary messages, 64-bit atomics or modern IPv4 resolver APIs
         run: |
