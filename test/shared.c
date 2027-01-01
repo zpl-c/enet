@@ -15,7 +15,8 @@ static void ENET_CALLBACK packet_freed(void *packet) {
 
 int main(void) {
     ENetVersion version;
-    ENetAddress address = {0};
+    ENetAddress address;
+    memset(&address, 0, sizeof(address));
     ENetPacket *packet, *copy;
 
     if (enet_initialize() != 0) {
