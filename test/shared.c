@@ -6,6 +6,7 @@
 #endif
 #include "enet.h"
 #include <stdio.h>
+#include <string.h>
 
 static int freed;
 static void ENET_CALLBACK packet_freed(void *packet) {
@@ -15,7 +16,7 @@ static void ENET_CALLBACK packet_freed(void *packet) {
 int main(void) {
     ENetVersion version;
     ENetAddress address = {0};
-    ENetPacket *packet;
+    ENetPacket *packet, *copy;
 
     if (enet_initialize() != 0) {
         printf("An error occurred while initializing ENet.\n");
@@ -29,8 +30,20 @@ int main(void) {
         return 1;
     }
 
-    packet = enet_packet_create(NULL, 0, 0);
+    packet = enet_packet_create("abc", 3, 0);
     if (packet == NULL) {
+        enet_deinitialize();
+        return 1;
+    }
+    copy = enet_packet_copy(packet);
+    enet_packet_destroy(packet);
+    if (copy == NULL) {
+        enet_deinitialize();
+        return 1;
+    }
+    packet = enet_packet_resize(copy, 8);
+    if (packet == NULL || packet->dataLength != 8 || memcmp(packet->data, "abc", 3) != 0) {
+        enet_packet_destroy(packet != NULL ? packet : copy);
         enet_deinitialize();
         return 1;
     }

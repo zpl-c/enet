@@ -283,10 +283,10 @@ extern "C" {
 
     extern void *enet_malloc(size_t);
     extern void enet_free(void *);
-    extern ENetPacket* enet_packet_create(const void*,size_t,enet_uint32);
-    extern ENetPacket* enet_packet_resize(ENetPacket*, size_t);
-    extern ENetPacket* enet_packet_copy(ENetPacket*);
-    extern void enet_packet_destroy(ENetPacket*);
+    ENET_API ENetPacket *enet_packet_create(const void *, size_t, enet_uint32);
+    ENET_API ENetPacket *enet_packet_resize(ENetPacket *, size_t);
+    ENET_API ENetPacket *enet_packet_copy(ENetPacket *);
+    ENET_API void enet_packet_destroy(ENetPacket *);
 
 // =======================================================================//
 // !
