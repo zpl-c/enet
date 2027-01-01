@@ -67,9 +67,9 @@ int main(void) {
     }
 
     printf("Linked against shared ENet %u.%u.%u.\n",
-        ENET_VERSION_GET_MAJOR(version),
-        ENET_VERSION_GET_MINOR(version),
-        ENET_VERSION_GET_PATCH(version));
+        (unsigned)ENET_VERSION_GET_MAJOR(version),
+        (unsigned)ENET_VERSION_GET_MINOR(version),
+        (unsigned)ENET_VERSION_GET_PATCH(version));
 
     return 0;
 }

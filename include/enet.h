@@ -147,6 +147,10 @@
     #include <sys/ioctl.h>
     #include <sys/time.h>
     #include <sys/socket.h>
+    /* Strict language modes on newlib can leave fd_set out of sys/time.h. */
+    #ifndef FD_SET
+    #include <sys/select.h>
+    #endif
     #if defined(ENET_IMPLEMENTATION) && !defined(ENET_USE_SELECT)
     #include <poll.h>
     #endif

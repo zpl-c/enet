@@ -67,6 +67,7 @@ TEST(connect_to_a_host_bound_to_the_loopback_address) {
                 "a client should connect to a host bound to 127.0.0.1 alone");
 }
 
+#if !defined(ENET_IPV4_ONLY) || defined(__linux__) || defined(_WIN32)
 /* A wildcard server needs the destination of the initial connect request to
  * send the verification and all subsequent packets from the same address. */
 #ifdef _WIN32
@@ -153,6 +154,7 @@ done:
     if (server != NULL) enet_host_destroy(server);
     return result;
 }
+#endif
 
 #ifndef ENET_IPV4_ONLY
 TEST(wildcard_replies_from_the_requested_ipv6_address) {
