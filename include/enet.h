@@ -6227,7 +6227,6 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
         int type = SOCK_DGRAM;
         int result;
 
-        if (bufferCount == 0) return 0;
         for (i = 0; i < bufferCount; ++i) {
             capacity += ENET_MIN(buffers[i].dataLength, UINT16_MAX - capacity);
         }
@@ -6429,6 +6428,8 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
         if (recvLength >= 0 && (msgHdr.msg_flags & MSG_TRUNC)) return -2;
         sinLength = msgHdr.msg_namelen;
 #else
+        /* No recvfrom call means there is no sender address to decode. */
+        if (bufferCount == 0) return 0;
         recvLength = enet_socket_receive_buffers(socket, address != NULL ? (struct sockaddr *)&sin : NULL,
             address != NULL ? &sinLength : NULL, buffers, bufferCount, host != NULL);
 #endif
@@ -6438,7 +6439,9 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
             return recvLength;
         }
 
-        if (address != NULL) {
+        /* A stream can return data without a sender address, and an empty
+         * datagram can return a sender address without data. */
+        if (address != NULL && sinLength >= sizeof(struct sockaddr_in)) {
 #ifdef ENET_IPV4_ONLY
             address->host = sin.sin_addr;
             address->port = ENET_NET_TO_HOST_16(sin.sin_port);
@@ -6461,7 +6464,7 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
                 memcpy(mapped + 12, &sin4.sin_addr, sizeof(struct in_addr));
                 address->port           = ENET_NET_TO_HOST_16(sin4.sin_port);
                 address->sin6_scope_id  = 0;
-            } else {
+            } else if (sinLength >= sizeof(struct sockaddr_in6)) {
                 address->host           = sin.sin6_addr;
                 address->port           = ENET_NET_TO_HOST_16(sin.sin6_port);
                 address->sin6_scope_id  = sin.sin6_scope_id;

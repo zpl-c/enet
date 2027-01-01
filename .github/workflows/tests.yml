@@ -87,22 +87,25 @@ jobs:
     runs-on: ubuntu-latest
     needs: [prep]
     env:
-      WARN_FLAGS: -Werror -Wall -Wextra -Wpedantic
+      # Compile optimized objects so GCC can detect potentially uninitialized buffers.
+      WARN_FLAGS: -O2 -Werror -Wall -Wextra -Wpedantic
     steps:
       - uses: actions/checkout@v1
       - name: Check the library and tests as C99 and the callback API as C++
         run: |
           for compiler in gcc clang; do
-            "$compiler" -std=gnu99 $WARN_FLAGS -Wstrict-prototypes -Iinclude -fsyntax-only \
+            "$compiler" -std=gnu99 $WARN_FLAGS -Wstrict-prototypes -Iinclude -c \
               test/library.c test/build.c test/shared.c test/units/test_main.c
           done
-          clang++ -std=c++11 $WARN_FLAGS -Iinclude -x c++ -fsyntax-only test/shared.c
+          clang++ -std=c++11 $WARN_FLAGS -Iinclude -x c++ -c test/shared.c -o /dev/null
       - name: Test without ancillary messages, 64-bit atomics or modern IPv4 resolver APIs
         run: |
-          clang -std=gnu99 $WARN_FLAGS -Wstrict-prototypes -Iinclude test/portable.c -o portable
-          ./portable
-          clang -std=gnu99 $WARN_FLAGS -Wstrict-prototypes -Iinclude -DENET_IPV4_ONLY test/portable.c -o portable_ipv4
-          ./portable_ipv4
+          for compiler in gcc clang; do
+            "$compiler" -std=gnu99 $WARN_FLAGS -Wstrict-prototypes -Iinclude test/portable.c -o portable
+            ./portable
+            "$compiler" -std=gnu99 $WARN_FLAGS -Wstrict-prototypes -Iinclude -DENET_IPV4_ONLY test/portable.c -o portable_ipv4
+            ./portable_ipv4
+          done
       - name: Run cmake generator
         run: cmake -B build -DENET_TEST=1
       - name: Run build on Linux
