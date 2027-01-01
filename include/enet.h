@@ -3973,6 +3973,7 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
     }
 
     static void enet_peer_reset_outgoing_commands(ENetPeer * peer, ENetList *queue) {
+        ENET_UNUSED(peer);
         ENetOutgoingCommand *outgoingCommand;
 
         while (!enet_list_empty(queue)) {
