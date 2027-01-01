@@ -5222,7 +5222,7 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
         #undef internal_clock_gettime
         #define internal_clock_gettime _clock_gettime
 
-        static LARGE_INTEGER getFILETIMEoffset() {
+        static LARGE_INTEGER getFILETIMEoffset(void) {
             SYSTEMTIME s;
             FILETIME f;
             LARGE_INTEGER t;
@@ -5299,7 +5299,7 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
         }
     #endif
 
-    enet_uint32 enet_time_get() {
+    enet_uint32 enet_time_get(void) {
         // TODO enet uses 32 bit timestamps. We should modify it to use
         // 64 bit timestamps, but this is not trivial since we'd end up
         // changing half the structs in enet. For now, retain 32 bits, but
