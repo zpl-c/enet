@@ -1169,7 +1169,22 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
 // !
 // =======================================================================//
 
-#if defined(_MSC_VER)
+#if !defined(ENET_NO_ATOMICS) && (defined(__GNUC__) || defined(__clang__)) && !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8)
+#define ENET_NO_ATOMICS
+#endif
+
+#if defined(ENET_NO_ATOMICS)
+
+    #define ENET_ATOMIC_READ(ptr) (*(ptr))
+    #define ENET_ATOMIC_WRITE(ptr, value) (*(ptr) = (value))
+    #define ENET_ATOMIC_CAS(ptr, old_value, new_value) \
+        ((*(ptr) == (old_value)) ? (*(ptr) = (new_value), (old_value)) : *(ptr))
+    #define ENET_ATOMIC_INC(ptr) (++(*(ptr)))
+    #define ENET_ATOMIC_DEC(ptr) (--(*(ptr)))
+    #define ENET_ATOMIC_INC_BY(ptr, delta) (*(ptr) += (delta))
+    #define ENET_ATOMIC_DEC_BY(ptr, delta) (*(ptr) -= (delta))
+
+#elif defined(_MSC_VER)
 
     #define ENET_AT_CASSERT_PRED(predicate) sizeof(char[2 * !!(predicate)-1])
     #define ENET_IS_SUPPORTED_ATOMIC(size) ENET_AT_CASSERT_PRED(size == 1 || size == 2 || size == 4 || size == 8)
