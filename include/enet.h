@@ -1014,12 +1014,11 @@ extern "C" {
     */
     ENET_API int enet_address_get_host_old(const ENetAddress * address, char * hostName, size_t nameLength);
 
+#ifdef ENET_FEATURE_ADDRESS_MAPPING
     ENET_API int enet_address_set_host_ip_new(ENetAddress * address, const char * hostName);
     ENET_API int enet_address_set_host_new(ENetAddress * address, const char * hostName);
     ENET_API int enet_address_get_host_ip_new(const ENetAddress * address, char * hostName, size_t nameLength);
     ENET_API int enet_address_get_host_new(const ENetAddress * address, char * hostName, size_t nameLength);
-
-#ifdef ENET_FEATURE_ADDRESS_MAPPING
 #define enet_address_set_host_ip enet_address_set_host_ip_new
 #define enet_address_set_host    enet_address_set_host_new
 #define enet_address_get_host_ip enet_address_get_host_ip_new
@@ -5355,6 +5354,7 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
         return (enet_uint32)(result_in_ns / ns_in_ms);
     }
 
+#ifdef ENET_FEATURE_ADDRESS_MAPPING
 #ifdef ENET_IPV4_ONLY
     /* IPv4-only host lookup */
     int enet_inaddr_lookup_host(const char *name, bool nodns, ENetAddress *out) {
@@ -5539,6 +5539,7 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
     } /* enet_address_get_host_new */
 
 #endif /* ENET_IPV4_ONLY */
+#endif /* ENET_FEATURE_ADDRESS_MAPPING */
 
 // =======================================================================//
 // !
@@ -5741,36 +5742,30 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
     }
 
     int enet_address_set_host_ip_old(ENetAddress *address, const char *name) {
+#ifdef ENET_IPV4_ONLY
+        if (!inet_pton(AF_INET, name, &address->host)) {
+            return -1;
+        }
+#else
         if (!inet_pton(AF_INET6, name, &address->host)) {
             return -1;
         }
+#endif
 
         return 0;
     }
 
 #ifdef ENET_IPV4_ONLY
     int enet_address_set_host_old(ENetAddress *address, const char *name) {
-        struct addrinfo hints, *resultList = NULL, *result = NULL;
+        struct hostent *hostEntry = gethostbyname(name);
 
-        memset(&hints, 0, sizeof(hints));
-        hints.ai_family = AF_INET;  /* IPv4 only */
-
-        if (getaddrinfo(name, NULL, &hints, &resultList) != 0) {
-            return -1;
+        if (hostEntry == NULL || hostEntry->h_addrtype != AF_INET) {
+            return enet_address_set_host_ip_old(address, name);
         }
 
-        for (result = resultList; result != NULL; result = result->ai_next) {
-            if (result->ai_addr != NULL && result->ai_family == AF_INET) {
-                struct sockaddr_in *sin = (struct sockaddr_in *)result->ai_addr;
-                address->host = sin->sin_addr;
-                address->sin6_scope_id = 0;
-                freeaddrinfo(resultList);
-                return 0;
-            }
-        }
-        freeaddrinfo(resultList);
-
-        return enet_address_set_host_ip(address, name);
+        address->host.s_addr = *(enet_uint32 *)hostEntry->h_addr_list[0];
+        address->sin6_scope_id = 0;
+        return 0;
     } /* enet_address_set_host_old */
 
     int enet_address_get_host_ip_old(const ENetAddress *address, char *name, size_t nameLength) {
@@ -5781,23 +5776,18 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
     }
 
     int enet_address_get_host_old(const ENetAddress *address, char *name, size_t nameLength) {
-        struct sockaddr_in sin;
-        int err;
-        memset(&sin, 0, sizeof(struct sockaddr_in));
-        sin.sin_family = AF_INET;
-        sin.sin_port = ENET_HOST_TO_NET_16(address->port);
-        sin.sin_addr = address->host;
-        err = getnameinfo((struct sockaddr *)&sin, sizeof(sin), name, nameLength, NULL, 0, NI_NAMEREQD);
-        if (!err) {
-            if (name != NULL && nameLength > 0 && !memchr(name, '\0', nameLength)) {
+        struct in_addr in = address->host;
+        struct hostent *hostEntry = gethostbyaddr((char *)&in, sizeof(struct in_addr), AF_INET);
+        if (hostEntry == NULL) {
+            return enet_address_get_host_ip_old(address, name, nameLength);
+        } else {
+            size_t hostLen = strlen(hostEntry->h_name);
+            if (hostLen >= nameLength) {
                 return -1;
             }
-            return 0;
+            memcpy(name, hostEntry->h_name, hostLen + 1);
         }
-        if (err != EAI_NONAME) {
-            return -1;
-        }
-        return enet_address_get_host_ip(address, name, nameLength);
+        return 0;
     } /* enet_address_get_host_old */
 #else
     int enet_address_set_host_old(ENetAddress *address, const char *name) {
@@ -6113,12 +6103,14 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
         }
     }
 
+#ifndef ENET_IPV4_ONLY
     /* Packet-info payloads are fixed by the socket API. Use local definitions
      * because glibc exposes in6_pktinfo only with GNU feature macros. */
     typedef struct _ENetIPv6PacketInfo {
         struct in6_addr address;
         unsigned int interfaceIndex;
     } ENetIPv6PacketInfo;
+#endif
 
 #if defined(__linux__) && defined(IP_PKTINFO)
     typedef struct _ENetIPv4PacketInfo {
@@ -6128,6 +6120,7 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
     } ENetIPv4PacketInfo;
 #endif
 
+#ifdef CMSG_SPACE
     static int enet_socket_send_with_info(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers,
         size_t bufferCount, const ENetPeer *peer) {
         const ENetSocketPacketInfo *source = peer != NULL ? &peer->host->peerPacketInfos[peer->incomingPeerID] : NULL;
@@ -6141,7 +6134,11 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
 #endif
         union {
             struct cmsghdr alignment;
+#ifdef ENET_IPV4_ONLY
+            char bytes[CMSG_SPACE(sizeof(enet_uint32) + 2 * sizeof(struct in_addr))];
+#else
             char bytes[CMSG_SPACE(sizeof(ENetIPv6PacketInfo)) + CMSG_SPACE(sizeof(enet_uint32) + 2 * sizeof(struct in_addr))];
+#endif
         } control;
         int sentLength;
 
@@ -6259,10 +6256,6 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
         return sentLength;
     } /* enet_socket_send_with_info */
 
-    int enet_socket_send(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers, size_t bufferCount) {
-        return enet_socket_send_with_info(socket, address, buffers, bufferCount, NULL);
-    }
-
     static int enet_socket_receive_with_info(ENetSocket socket, ENetAddress *address, ENetBuffer *buffers,
         size_t bufferCount, ENetHost *host) {
         ENetSocketPacketInfo *destination = host != NULL ? &host->receivedPacketInfo : NULL;
@@ -6274,7 +6267,11 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
 #endif
         union {
             struct cmsghdr alignment;
+#ifdef ENET_IPV4_ONLY
+            char bytes[CMSG_SPACE(sizeof(enet_uint32) + 2 * sizeof(struct in_addr))];
+#else
             char bytes[CMSG_SPACE(sizeof(ENetIPv6PacketInfo)) + CMSG_SPACE(sizeof(enet_uint32) + 2 * sizeof(struct in_addr))];
+#endif
         } control;
         int recvLength;
 
@@ -6388,6 +6385,83 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
 
         return recvLength;
     } /* enet_socket_receive_with_info */
+#else
+    static int enet_socket_send_with_info(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers,
+        size_t bufferCount, const ENetPeer *peer) {
+        ENET_UNUSED(peer)
+        struct sockaddr_in sin;
+        enet_uint8 packetData[ENET_PROTOCOL_MAXIMUM_MTU];
+        size_t totalLength = 0;
+        size_t i;
+        int sentLength;
+
+        for (i = 0; i < bufferCount; ++i) {
+            if (totalLength + buffers[i].dataLength > sizeof(packetData)) {
+                return -2;
+            }
+            memcpy(packetData + totalLength, buffers[i].data, buffers[i].dataLength);
+            totalLength += buffers[i].dataLength;
+        }
+
+        if (address != NULL) {
+            memset(&sin, 0, sizeof(struct sockaddr_in));
+            sin.sin_family = AF_INET;
+            sin.sin_port   = ENET_HOST_TO_NET_16(address->port);
+            sin.sin_addr   = address->host;
+        }
+
+        sentLength = sendto(socket, packetData, totalLength, MSG_NOSIGNAL,
+            address != NULL ? (struct sockaddr *)&sin : NULL,
+            address != NULL ? sizeof(struct sockaddr_in) : 0);
+
+        if (sentLength == -1) {
+            if (errno == EWOULDBLOCK) {
+                return 0;
+            }
+            return -1;
+        }
+
+        return sentLength;
+    }
+
+    static int enet_socket_receive_with_info(ENetSocket socket, ENetAddress *address, ENetBuffer *buffers,
+        size_t bufferCount, ENetHost *host) {
+        struct sockaddr_in sin;
+        socklen_t sinLength = sizeof(struct sockaddr_in);
+        int recvLength;
+
+        if (host != NULL) {
+            memset(&host->receivedPacketInfo, 0, sizeof(host->receivedPacketInfo));
+        }
+
+        if (bufferCount == 0) {
+            return 0;
+        }
+
+        recvLength = recvfrom(socket, buffers[0].data, buffers[0].dataLength, MSG_NOSIGNAL,
+            address != NULL ? (struct sockaddr *)&sin : NULL,
+            address != NULL ? &sinLength : NULL);
+
+        if (recvLength == -1) {
+            if (errno == EWOULDBLOCK) {
+                return 0;
+            }
+            return -1;
+        }
+
+        if (address != NULL) {
+            address->host = sin.sin_addr;
+            address->port = ENET_NET_TO_HOST_16(sin.sin_port);
+            address->sin6_scope_id = 0;
+        }
+
+        return recvLength;
+    }
+#endif
+
+    int enet_socket_send(ENetSocket socket, const ENetAddress *address, const ENetBuffer *buffers, size_t bufferCount) {
+        return enet_socket_send_with_info(socket, address, buffers, bufferCount, NULL);
+    }
 
     int enet_socket_receive(ENetSocket socket, ENetAddress *address, ENetBuffer *buffers, size_t bufferCount) {
         return enet_socket_receive_with_info(socket, address, buffers, bufferCount, NULL);
