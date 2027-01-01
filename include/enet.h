@@ -3973,6 +3973,7 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
     }
 
     static void enet_peer_reset_outgoing_commands(ENetPeer * peer, ENetList *queue) {
+        ENET_UNUSED(peer);
         ENetOutgoingCommand *outgoingCommand;
 
         while (!enet_list_empty(queue)) {
@@ -6195,6 +6196,9 @@ static void enet_socket_enable_packet_info(ENetHost *host) {
                 return -2;
             }
             length += buffers[i].dataLength;
+        }
+        if (length == 0) {
+            return sendto(socket, "", 0, MSG_NOSIGNAL, address, addressLength);
         }
         if (length > sizeof(packetData)) {
             data = (enet_uint8 *)enet_malloc(length);

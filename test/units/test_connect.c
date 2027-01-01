@@ -169,7 +169,7 @@ TEST(wildcard_replies_from_the_requested_ipv4_address) {
 
 TEST(wildcard_keeps_separate_reply_addresses_for_peers) {
     const char *names[] = {"127.0.0.1", "127.0.0.2"};
-    ENetAddress binding = {0}, targets[2] = {{0}, {0}};
+    ENetAddress binding = {0}, targets[2] = {0};
     ENetHost *server = NULL, *clients[2] = {NULL, NULL};
     ENetPeer *serverPeers[2] = {NULL, NULL};
     int connected[2] = {0, 0}, replied[2] = {0, 0}, ok = 0;
